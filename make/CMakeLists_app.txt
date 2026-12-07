@@ -741,6 +741,12 @@ elseif(PLATFORM STREQUAL "linux")
       COMPILE_FLAGS "$<$<CXX_COMPILER_ID:GNU>:-fno-tree-pta>"
    )
 
+   # bx's simd128_f64_round uses the SSE4.1 intrinsic _mm_round_pd; GCC 13 and 16
+   # refuse to inline it in VRDevice.cpp with only -mssse3 (vpinball#4552, bx#513)
+   if(ARCH STREQUAL "x64")
+      set_source_files_properties(src/renderer/VRDevice.cpp PROPERTIES COMPILE_OPTIONS "-msse4.1")
+   endif()
+
    set(BUILD_LIBS_DIR "${CMAKE_SOURCE_DIR}/third-party/build-libs/linux-${ARCH}")
    set(RUNTIME_LIBS_DIR "${CMAKE_SOURCE_DIR}/third-party/runtime-libs/linux-${ARCH}")
 
