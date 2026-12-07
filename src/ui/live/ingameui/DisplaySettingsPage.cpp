@@ -49,17 +49,17 @@ void DisplayHomePage::BuildPage()
    if (!g_isMobile)
    {
       m_player->m_liveUI->m_inGameUI.AddPage("settings/display_playfield"s, []() { return std::make_unique<DisplaySettingsPage>(VPXWindowId::VPXWINDOW_Playfield); });
-      AddItem(std::make_unique<InGameUIItem>(m_player->m_vrDevice ? "Desktop Display"s : "Playfield Display"s, ""s, "settings/display_playfield"s));
+      AddItem(std::make_unique<InGameUIItem>(m_player->m_vrDevice ? "Desktop Display"s : "Playfield Display"s, "Adjust the main display mode, size and position"s, "settings/display_playfield"s));
    }
 
    m_player->m_liveUI->m_inGameUI.AddPage("settings/display_backglass"s, []() { return std::make_unique<DisplaySettingsPage>(VPXWindowId::VPXWINDOW_Backglass); });
-   AddItem(std::make_unique<InGameUIItem>("Backglass Display"s, ""s, "settings/display_backglass"s));
+   AddItem(std::make_unique<InGameUIItem>("Backglass Display"s, "Adjust the backglass display mode, size and position"s, "settings/display_backglass"s));
 
    m_player->m_liveUI->m_inGameUI.AddPage("settings/display_scoreview"s, []() { return std::make_unique<DisplaySettingsPage>(VPXWindowId::VPXWINDOW_ScoreView); });
-   AddItem(std::make_unique<InGameUIItem>("ScoreView Display"s, ""s, "settings/display_scoreview"s));
+   AddItem(std::make_unique<InGameUIItem>("ScoreView Display"s, "Adjust the DMD/Score (a.k.a. ScoreView) display mode, size and position"s, "settings/display_scoreview"s));
 
    m_player->m_liveUI->m_inGameUI.AddPage("settings/display_topper"s, []() { return std::make_unique<DisplaySettingsPage>(VPXWindowId::VPXWINDOW_Topper); });
-   AddItem(std::make_unique<InGameUIItem>("Topper Display"s, ""s, "settings/display_topper"s));
+   AddItem(std::make_unique<InGameUIItem>("Topper Display"s, "Adjust the topper display mode, size and position"s, "settings/display_topper"s));
 }
 
 
@@ -269,28 +269,6 @@ void DisplaySettingsPage::BuildPage()
    if (GetOutput(m_wndId).GetMode() == VPX::RenderOutput::OM_WINDOW)
       GetOutput(m_wndId).GetWindow()->SetFocusable(true);
 
-   // When multiple renderers are available, a priority defined by the user is used
-   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Renderer priority"s));
-   const string section = m_wndId == VPXWindowId::VPXWINDOW_Backglass ? "Backglass"s : m_wndId == VPXWindowId::VPXWINDOW_ScoreView ? "ScoreView"s : "Topper"s;
-   // Sort by name so sliders keep fixed positions while adjusting priorities
-   vector<AncillaryRendererDef> renderers = m_player->m_ancillaryWndRenderers[m_wndId];
-   std::ranges::sort(renderers, [](const AncillaryRendererDef& a, const AncillaryRendererDef& b) { return lowerCase(a.name) < lowerCase(b.name); });
-   for (const auto& renderer : renderers)
-   {
-      if (std::optional<VPX::Properties::PropertyRegistry::PropId> propId = Settings::GetRegistry().GetPropertyId(section, "Priority."s.append(renderer.id)); propId)
-      {
-         AddItem(std::make_unique<InGameUIItem>(
-                    propId.value(), "%d"s, //
-                    [this, id = renderer.id]() { return m_player->GetAncillaryRendererPriority(m_wndId, id); },
-                    [this, id = renderer.id](int, int v)
-                    {
-                       m_player->SetAncillaryRendererPriority(m_wndId, id, v);
-                       RequestRebuild();
-                    }))
-            .m_excludeFromDefault = true;
-      }
-   }
-
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Output setup"s));
    if (isSingleView)
    { // For mobile and builds without multiple viewport support, only disabled/embedded mode are supported
@@ -352,6 +330,32 @@ void DisplaySettingsPage::BuildPage()
             m_player->m_renderer->SetAncillaryWindowRotation(m_wndId, 90 * v);
             OnStaticRenderDirty();
          }));
+
+   // When multiple renderers are available, a priority defined by the user is used
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Renderer priority"s));
+   const string section = m_wndId == VPXWindowId::VPXWINDOW_Backglass ? "Backglass"s : m_wndId == VPXWindowId::VPXWINDOW_ScoreView ? "ScoreView"s : "Topper"s;
+   // Sort by name so sliders keep fixed positions while adjusting priorities
+   vector<AncillaryRendererDef> renderers = m_player->m_ancillaryWndRenderers[m_wndId];
+   std::ranges::sort(renderers, [](const AncillaryRendererDef& a, const AncillaryRendererDef& b) { return lowerCase(a.name) < lowerCase(b.name); });
+   bool hasPriorityItem = false;
+   for (const auto& renderer : renderers)
+   {
+      if (std::optional<VPX::Properties::PropertyRegistry::PropId> propId = Settings::GetRegistry().GetPropertyId(section, "Priority."s.append(renderer.id)); propId)
+      {
+         hasPriorityItem = true;
+         AddItem(std::make_unique<InGameUIItem>(
+                    propId.value(), "%d"s, //
+                    [this, id = renderer.id]() { return m_player->GetAncillaryRendererPriority(m_wndId, id); },
+                    [this, id = renderer.id](int, int v)
+                    {
+                       m_player->SetAncillaryRendererPriority(m_wndId, id, v);
+                       RequestRebuild();
+                    }))
+            .m_excludeFromDefault = true;
+      }
+   }
+   if (!hasPriorityItem)
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "No renderer priority to set up for this display."s));
 }
 
 void DisplaySettingsPage::BuildWindowPage()
@@ -697,7 +701,7 @@ void DisplaySettingsPage::BuildWindowPage()
             .m_excludeFromDefault
             = true;
 
-         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "You may also drag the window to adjust its position"s));
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "You may also drag the window (outside of the settings list) to adjust its position"s));
       }
    }
 }
@@ -809,15 +813,15 @@ void DisplaySettingsPage::BuildEmbeddedPage()
               }))
       .m_excludeFromDefault = true;
 
-   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "You may also drag the window to adjust its position"s));
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "You may also drag the window (outside of the settings list) to adjust its position"s));
 }
 
-void DisplaySettingsPage::Render(float elapsedS)
+void DisplaySettingsPage::Update(float elapsedS)
 {
+   InGameUIPage::Update(elapsedS);
    if (m_fitToContent)
       FitToContent();
-   InGameUIPage::Render(elapsedS);
-   if (!IsWindowHovered() // Don't drag when mouse is hovering the InGameUI
+   if (!IsWindowHovered() // Don't drag when mouse is hovering the InGameUI (previous frame's window state)
       && (SDL_GetMouseFocus() == (m_isMainWindow ? GetWindow() : m_player->m_playfieldWnd)->GetCore()) // Only apply for main window (and its embedded windows)
       && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) // Only drag with left mouse button
    {

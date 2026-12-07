@@ -7,7 +7,9 @@
 #include "miniaudio/miniaudio.h" // Must precede OpusDecoder.h
 #include "audio/OpusDecoder.h"
 #include "core/editablereg.h"
+#include "core/PhysicsProfileMigration.h"
 #include "core/pinundo.h"
+#include "parts/gate.h"
 #include "parts/light.h"
 #include "parts/Material.h"
 #include "parts/pintable.h"
@@ -721,7 +723,9 @@ bool TableAudit::JpegHasFullColorResolution(const uint8_t *data, const size_t si
 int TableAudit::EstimateJpegQuality(const uint8_t *data, const size_t size, bool &exact)
 {
    exact = false;
-   // Standard luminance and chrominance quantization tables (JPEG spec Annex K), in natural (row) order
+   // Standard luminance and chrominance quantization tables (JPEG spec Annex K), in natural (row) order.
+   // IJG libjpeg v9e+ uses a chrominance DC base coefficient of 16 instead of the spec's 17, for lossless support (as does the one bundled
+   // in FreeImage): both variants are accepted below.
    static constexpr std::array<int, 64> standardTables[2] = {
       { 16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, //
          18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99 },
@@ -784,11 +788,17 @@ int TableAudit::EstimateJpegQuality(const uint8_t *data, const size_t size, bool
    const auto matches = [&](const int quality)
    {
       const int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
+      const auto scaledValue = [scale](const int base, const int maxValue) { return std::clamp((base * scale + 50) / 100, 1, maxValue); };
       for (int t = 0; t < 2; t++)
          if (hasTable[t])
             for (int i = 0; i < 64; i++)
-               if (tables[t][i] != std::clamp((standardTables[t][i] * scale + 50) / 100, 1, is16bit[t] ? 32767 : 255))
+            {
+               const int maxValue = is16bit[t] ? 32767 : 255;
+               const bool matchesStandard = tables[t][i] == scaledValue(standardTables[t][i], maxValue);
+               const bool matchesLibjpeg9eDc = t == 1 && i == 0 && tables[t][i] == scaledValue(16, maxValue);
+               if (!matchesStandard && !matchesLibjpeg9eDc)
                   return false;
+            }
       return true;
    };
    for (int quality = 100; quality >= 1; quality--)
@@ -883,6 +893,29 @@ TableAudit TableAudit::Run(PinTable &table, const std::function<VPX::SoundSpec(c
       if (type == eItemTextbox && (textbox->m_d.m_isDMD || StrFindNoCase(textbox->m_d.m_text, "DMD"s) != string::npos))
          addItem(TableAuditItem::Severity::Warning, "legacy Textbox '" + textbox->GetName() + "' is used for DMD rendering. It should be replaced by a flasher to get better rendering.").part
             = part;
+
+      // 10.9 bracket side plates reaching into the ball: a ball passing near an end of the gate catches them (see PhysicsProfileMigration)
+      if (type == eItemGate && table.m_physicProfile == PhysicProfile::V10_9 && part->GetReferenceSpace() == VPX::SpaceReference::Playfield)
+      {
+         Gate *const gate = static_cast<Gate *>(part);
+         if (const float raised = PhysicsProfileMigration::GateClearanceHeight(*gate); raised > 0.f && gate->m_d.m_visible && gate->m_d.m_showBracket)
+         {
+            char height[32];
+            snprintf(height, sizeof(height), "%.1f", raised);
+            TableAuditItem &item = addItem(TableAuditItem::Severity::Warning, "Gate '" + gate->GetName() + "': its bracket plates reach into the ball",
+               "Under the 10.9 physics profile, the bracket side plates of a visible gate collide. With the axle this low, a ball passing near an end of "
+               "the gate (e.g. along an orbit wall) catches a plate with its upper half and loses much of its speed. A real gate's axle is above the ball: "
+               "raise it to "s + height + " (the plates then clear the ball), or hide the bracket.");
+            item.part = part;
+            item.fix = [gate, raised](PinTable &, PinUndo &undo) -> IEditable *
+            {
+               undo.MarkForUndo(gate);
+               gate->m_d.m_height = raised;
+               return nullptr;
+            };
+            item.fixLabel = "Raise gate to "s + height;
+         }
+      }
 
       if (type == eItemTimer)
       {

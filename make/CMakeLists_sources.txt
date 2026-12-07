@@ -1,4 +1,5 @@
 set(VPX_SOURCES
+   plugins/plugins/MediaPlugin.h
    plugins/plugins/MsgPlugin.h
    plugins/plugins/MsgPluginManager.h
    plugins/plugins/MsgPluginManager.cpp
@@ -25,6 +26,12 @@ set(VPX_SOURCES
 
    src/core/AppCommands.cpp
    src/core/AppCommands.h
+   src/core/AttractCapture.cpp
+   src/core/AttractCapture.h
+   src/core/AudioLaneMixer.cpp
+   src/core/AudioLaneMixer.h
+   src/core/CaptureSpec.cpp
+   src/core/CaptureSpec.h
    src/core/def.h
    src/core/def.cpp
    src/core/dispid.h
@@ -37,6 +44,10 @@ set(VPX_SOURCES
    src/core/extern.h
    src/core/FileLocator.cpp
    src/core/FileLocator.h
+   src/core/GameSession.cpp
+   src/core/GameSession.h
+   src/core/LoadingUIController.cpp
+   src/core/LoadingUIController.h
    src/core/ieditable.cpp
    src/core/ieditable.h
    src/core/pinundo.cpp
@@ -63,9 +74,17 @@ set(VPX_SOURCES
    src/core/SettingsService.cpp
    src/core/SettingsService.h
    src/core/TableAudit.cpp
+   src/core/PhysicsProfileMigration.cpp
    src/core/TableAudit.h
+   src/core/PhysicsProfileMigration.h
+   src/core/TableCatalog.cpp
+   src/core/TableCatalog.h
    src/core/TableDB.cpp
    src/core/TableDB.h
+   src/core/TexturePreloader.cpp
+   src/core/TexturePreloader.h
+   src/core/TimerManager.cpp
+   src/core/TimerManager.h
    src/core/TournamentFile.cpp
    src/core/TournamentFile.h
    src/core/VPApp.h
@@ -110,6 +129,12 @@ set(VPX_SOURCES
    src/math/MeshGLTF.cpp
    src/math/MeshUtils.h
    src/math/ModelViewProj.h
+
+   src/media/H264F4VEncoder.cpp
+   src/media/H264F4VEncoder.h
+   src/media/LibAv.h
+   src/media/MediaPlayer.cpp
+   src/media/MediaPlayer.h
 
    src/meshes/ballMesh.h
    src/meshes/bulbLightMesh.h
@@ -284,8 +309,12 @@ set(VPX_SOURCES
    src/renderer/XRD3D11Backend.h
    src/renderer/XRD3D12Backend.h
    src/renderer/XRGraphicBackend.h
+   src/renderer/XRHMDMonitor.cpp
+   src/renderer/XRHMDMonitor.h
    src/renderer/XRVulkanBackend.h
 
+   src/ui/CaptureProgressScreen.cpp
+   src/ui/CaptureProgressScreen.h
    src/ui/EditorClipboard.cpp
    src/ui/EditorClipboard.h
    src/ui/VPXFileFeedback.h
@@ -317,7 +346,9 @@ set(VPX_SOURCES
    src/ui/live/editor/AreaLayout.h
    src/ui/live/editor/AreaLayout.cpp
    src/ui/live/editor/AuditDialog.h
+   src/ui/live/editor/PhysicsProfileWizard.h
    src/ui/live/editor/AuditDialog.cpp
+   src/ui/live/editor/PhysicsProfileWizard.cpp
    src/ui/live/editor/BlueprintContextMenu.cpp
    src/ui/live/editor/BlueprintPane.h
    src/ui/live/editor/BlueprintPane.cpp
@@ -419,6 +450,19 @@ set(VPX_SOURCES
    src/ui/live/editor/ViewportSidebar.h
    src/ui/live/editor/ViewportSidebar.cpp
    
+   src/ui/live/frontend/FrontendDesktopRenderer.cpp
+   src/ui/live/frontend/FrontendDesktopRenderer.h
+   src/ui/live/frontend/FrontendMedia.cpp
+   src/ui/live/frontend/FrontendMedia.h
+   src/ui/live/frontend/FrontendJukeboxOrder.cpp
+   src/ui/live/frontend/FrontendJukeboxOrder.h
+   src/ui/live/frontend/FrontendNavView.cpp
+   src/ui/live/frontend/FrontendNavView.h
+   src/ui/live/frontend/FrontendUI.cpp
+   src/ui/live/frontend/FrontendUI.h
+   src/ui/live/frontend/FrontendTheme.cpp
+   src/ui/live/frontend/FrontendTheme.h
+   
    src/ui/live/ingameui/InGameUI.cpp
    src/ui/live/ingameui/InGameUI.h
    src/ui/live/ingameui/AudioSettingsPage.h
@@ -427,18 +471,40 @@ set(VPX_SOURCES
    src/ui/live/ingameui/CabinetRender.cpp
    src/ui/live/ingameui/CabinetSettingsPage.h
    src/ui/live/ingameui/CabinetSettingsPage.cpp
+   src/ui/live/ingameui/DeviceLayouts.h
+   src/ui/live/ingameui/DeviceLayouts.cpp
    src/ui/live/ingameui/DisplayProfileSettingsPage.h
    src/ui/live/ingameui/DisplayProfileSettingsPage.cpp
    src/ui/live/ingameui/DisplaySettingsPage.h
    src/ui/live/ingameui/DisplaySettingsPage.cpp
+   src/ui/live/ingameui/FrontendHomePage.h
+   src/ui/live/ingameui/FrontendHomePage.cpp
+   src/ui/live/ingameui/FrontendMediaManagerPage.h
+   src/ui/live/ingameui/FrontendMediaManagerPage.cpp
+   src/ui/live/ingameui/FrontendNavigationPage.h
+   src/ui/live/ingameui/FrontendNavigationPage.cpp
+   src/ui/live/ingameui/FrontendSettingsPage.h
+   src/ui/live/ingameui/FrontendSettingsPage.cpp
+   src/ui/live/ingameui/FrontendTableInfoPage.h
+   src/ui/live/ingameui/FrontendTableInfoPage.cpp
+   src/ui/live/ingameui/FrontendTablePage.h
+   src/ui/live/ingameui/FrontendTablePage.cpp
    src/ui/live/ingameui/GraphicSettingsPage.h
    src/ui/live/ingameui/GraphicSettingsPage.cpp
    src/ui/live/ingameui/HomePage.h
    src/ui/live/ingameui/HomePage.cpp
+   src/ui/live/ingameui/InGameUIDefaultRenderer.h
+   src/ui/live/ingameui/InGameUIDefaultRenderer.cpp
+   src/ui/live/ingameui/InGameUIDesktopRenderer.h
+   src/ui/live/ingameui/InGameUIDesktopRenderer.cpp
    src/ui/live/ingameui/InGameUIItem.h
    src/ui/live/ingameui/InGameUIItem.cpp
    src/ui/live/ingameui/InGameUIPage.h
    src/ui/live/ingameui/InGameUIPage.cpp
+   src/ui/live/ingameui/InGameUIPane.h
+   src/ui/live/ingameui/InGameUIRenderer.h
+   src/ui/live/ingameui/InGameUIWidgets.h
+   src/ui/live/ingameui/InGameUIWidgets.cpp
    src/ui/live/ingameui/InputDevicePage.h
    src/ui/live/ingameui/InputDevicePage.cpp
    src/ui/live/ingameui/InputProfilePage.h
@@ -465,6 +531,10 @@ set(VPX_SOURCES
    src/ui/live/ingameui/PointOfViewSettingsPage.cpp
    src/ui/live/ingameui/SensorSetupPage.h
    src/ui/live/ingameui/SensorSetupPage.cpp
+   src/ui/live/ingameui/StartupWizardModel.h
+   src/ui/live/ingameui/StartupWizardModel.cpp
+   src/ui/live/ingameui/StartupWizardPage.h
+   src/ui/live/ingameui/StartupWizardPage.cpp
    src/ui/live/ingameui/StereoSettingsPage.h
    src/ui/live/ingameui/StereoSettingsPage.cpp
    src/ui/live/ingameui/TableMiscPage.h
@@ -473,6 +543,8 @@ set(VPX_SOURCES
    src/ui/live/ingameui/TableOptionsPage.cpp
    src/ui/live/ingameui/TableRulesPage.h
    src/ui/live/ingameui/TableRulesPage.cpp
+   src/ui/live/ingameui/TouchDevicePage.h
+   src/ui/live/ingameui/TouchDevicePage.cpp
    src/ui/live/ingameui/VRSettingsPage.h
    src/ui/live/ingameui/VRSettingsPage.cpp
    src/ui/live/ingameui/SystemInfoPage.h
@@ -480,6 +552,8 @@ set(VPX_SOURCES
 
    src/ui/LoadProgress.cpp
    src/ui/LoadProgress.h
+   src/ui/LoadingScreen.cpp
+   src/ui/LoadingScreen.h
 
    src/utils/BiffReader.cpp
    src/utils/BiffReader.h
@@ -630,7 +704,9 @@ set(VPX_WINDOWS_SOURCES
    src/ui/win/dialogs/MaterialDialog.cpp
    src/ui/win/dialogs/MaterialDialog.h
    src/ui/win/dialogs/NotesDialog.cpp
+   src/ui/win/dialogs/PhysicsProfileWizardDialog.cpp
    src/ui/win/dialogs/NotesDialog.h
+   src/ui/win/dialogs/PhysicsProfileWizardDialog.h
    src/ui/win/dialogs/ScriptErrorDialog.cpp
    src/ui/win/dialogs/ScriptErrorDialog.h
    src/ui/win/dialogs/RenderProbeDialog.cpp

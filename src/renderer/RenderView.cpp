@@ -22,7 +22,7 @@
 #include "ui/live/LiveUI.h"
 #include "utils/color.h"
 
-#define MAX_BALL_SHADOW 8
+#define MAX_BALL_SHADOW 16 // also adapt the shader-host and shader-gpu files when changing
 
 RenderView::RenderView(Renderer* renderer, Kind kind)
    : m_renderer(renderer)
@@ -100,7 +100,7 @@ void RenderView::ReleaseTargets()
    ReleaseAORenderTargets();
 }
 
-RenderTarget* RenderView::GetOutput() const { return m_outputWnd ? m_outputWnd->GetBackBuffer() : nullptr; }
+RenderTarget* RenderView::GetOutput() const { return m_outputTarget != nullptr ? m_outputTarget : (m_outputWnd ? m_outputWnd->GetBackBuffer() : nullptr); }
 
 void RenderView::SetRenderSize(const int width, const int height, const int sourceWidth, const int sourceHeight, const float aaFactor)
 {
@@ -247,9 +247,19 @@ RenderTarget* RenderView::GetPostProcessRenderTarget1()
    {
       // Buffers for post-processing. Postprocess is done at scene resolution, on a LDR render target without MSAA nor full scene supersampling
       // excepted when using downsampled render buffer where upscaling is done after postprocessing.
+      // A HDR output uses floating point buffers, holding the HDR10 (PQ) tonemapped render, and for scRGB with stereo, its scRGB conversion
+      // (values above 1.0, see m_tonemapToPQ). 8 bits are not enough for PQ: only ~150 of 256 levels cover the 0..200 nits SDR range (vs
+      // ~600 for the 10 bit output), without dithering (disabled for HDR), leading to visible banding.
+      // Possible optimization: RGB10A2 for HDR10 would halve the bandwidth, but DLAA (edge mask) and SMAA (blend weights) keep data in the
+      // 2 bit alpha (buffers to recreate when switching to/from them), each pass would requantize PQ to 10 bits without dithering (faint
+      // banding risk in dark gradients), and scRGB with stereo needs values above 1.0.
+      // SDR outputs stay 8 bits (dithered by the tonemapping). The RGBA10 test never matches with BGFX (floating point scene render buffer,
+      // and a RGB10A2 backbuffer maps to colorFormat::RGB10), it is kept to not change the SDR output.
+      const colorFormat format = GetOutputColorSpace() != VPX::BackBufferColorSpace::SRGB ? colorFormat::RGBA16F
+         : GetBackBufferTexture()->GetColorFormat() == RGBA10                             ? colorFormat::RGBA10
+                                                                                          : colorFormat::RGBA8;
       m_pPostProcessRenderTarget1 = new RenderTarget(m_renderer->m_renderDevice, GetBackBufferTexture()->m_type, "PostProcess1"s, min(GetBackBufferTexture()->GetWidth(), m_renderWidth),
-         min(GetBackBufferTexture()->GetHeight(), m_renderHeight), GetBackBufferTexture()->GetColorFormat() == RGBA10 ? colorFormat::RGBA10 : colorFormat::RGBA8, false, 1,
-         "Fatal Error: unable to create stereo3D/post-processing AA/sharpen buffer!");
+         min(GetBackBufferTexture()->GetHeight(), m_renderHeight), format, false, 1, "Fatal Error: unable to create stereo3D/post-processing AA/sharpen buffer!");
    }
    return m_pPostProcessRenderTarget1;
 }
@@ -342,7 +352,12 @@ int RenderView::GetDisplayHeight() const
    return (m_renderer->m_stereo3D == STEREO_TB || m_renderer->m_stereo3D == STEREO_INT || m_renderer->m_stereo3D == STEREO_FLIPPED_INT) ? (h * 2) : h;
 }
 
-float RenderView::GetDisplayAspectRatio() const { return (float)((double)GetDisplayWidth() / (double)GetDisplayHeight()); }
+float RenderView::GetDisplayAspectRatio() const
+{
+   int w, h;
+   GetOutputAreaSize(w, h);
+   return w > 0 && h > 0 ? static_cast<float>(w) / static_cast<float>(h) : (float)((double)GetDisplayWidth() / (double)GetDisplayHeight());
+}
 
 // Lazily recomputes the tables camera / rotation / scale when its inputs (view setup, view mode,
 // stereo mode, output aspect, fly camera offsets) have been invalidated since the last evaluation
@@ -368,10 +383,7 @@ void RenderView::EnsureLayout()
    constexpr bool stereo = false;
 #endif
    // A view outputting to a sub-rect of its target (editor panes) is framed on its own aspect, not the display's
-   int outW = 0, outH = 0;
-   GetOutputAreaSize(outW, outH);
-   const float aspect = outW > 0 && outH > 0 ? static_cast<float>(outW) / static_cast<float>(outH) : GetDisplayAspectRatio();
-   viewSetup.ComputeMVP(r->m_table, aspect, stereo, m_mvp, vec3(r->m_cam.x, r->m_cam.y, r->m_cam.z), r->m_inc);
+   viewSetup.ComputeMVP(r->m_table, GetDisplayAspectRatio(), stereo, m_mvp, vec3(r->m_cam.x, r->m_cam.y, r->m_cam.z), r->m_inc);
    for (unsigned int eye = 0; eye < m_mvp.m_nEyes; eye++)
       m_isStaticPrepassDirty |= !(m_mvp.GetView(eye) == m_initialMVP.GetView(eye)) || !(m_mvp.GetProj(eye) == m_initialMVP.GetProj(eye));
    m_initialMVP = m_mvp;
@@ -1085,16 +1097,20 @@ void RenderView::DrawBackground()
 #ifdef ENABLE_XR
       if (std::shared_ptr<MeshBuffer> mask = g_pplayer->m_vrDevice->GetVisibilityMask(); mask)
       {
-         static constexpr Vertex3Ds pos { 0.f, 0.f, 200000.0f }; // Very high depth bias to ensure being rendered before other opaque parts (which are sorted front to back)
+         // Very high depth bias to ensure being rendered before other opaque parts. The sort depth of a draw is depthBias - z
+         // (see RenderDevice::DrawMesh), so the bias must be passed as a depth bias: a z of 200000 sorted the mask after them.
+         static constexpr Vertex3Ds pos { 0.f, 0.f, 0.f };
          rd->ResetRenderState();
          rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
          rd->SetRenderState(RenderState::COLORWRITEENABLE, RenderState::RS_FALSE);
          rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
          rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
-         rd->SetRenderState(RenderState::ZFUNC, RenderState::Z_ALWAYS);
+         // Drawn first after the depth clear, so 'less or equal' passes everywhere like 'always', but keeps the hierarchical depth
+         // rejection that some drivers (Turnip's LRZ) disable for the rest of the pass after a depth write with an always-pass test
+         rd->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESSEQUAL);
          rd->m_basicShader->SetMatrix(ShaderUniform::matWorldViewProj, g_pplayer->m_vrDevice->GetVisibilityMaskProjs(), 2);
          rd->m_basicShader->SetTechnique(ShaderTechnique::vr_mask);
-         rd->DrawMesh(rd->m_basicShader, false, pos, 0, mask, RenderDevice::TRIANGLELIST, 0, mask->m_ib->m_count);
+         rd->DrawMesh(rd->m_basicShader, false, pos, 200000.f, mask, RenderDevice::TRIANGLELIST, 0, mask->m_ib->m_count);
          UpdateBasicShaderMatrix();
       }
 #endif
@@ -1299,8 +1315,8 @@ void RenderView::SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonema
 {
    Renderer* const r = m_renderer;
    RenderDevice* const rd = r->m_renderDevice;
-   //const unsigned int jittertime = (unsigned int)((uint64_t)msec()*90/1000);
-   //const float jitter = (float)((msec() & 2047) / 1000.0);
+   //const unsigned int jittertime = (unsigned int)(SDL_GetTicks()*90/1000);
+   //const float jitter = (float)((SDL_GetTicks() & 2047) / 1000.0);
    const float jitter = (float)(radical_inverse(g_pplayer->m_overall_frames % 2048) / 1000.0); // Deterministic jitter to ensure stable render for regression tests
    const bool useAO = r->GetAOMode() == 2;
 
@@ -1362,7 +1378,10 @@ void RenderView::SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonema
 
    // The wide color gamut setup applies to the window being rendered to: the desktop display for the VR desktop scene, the playfield window otherwise
    VPX::Window* const outputWnd = m_outputWnd;
-   const bool isHdr2020 = outputWnd != nullptr && (g_pplayer->m_vrDevice == nullptr || IsMirror()) && outputWnd->IsWCGBackBuffer();
+   const VPX::BackBufferColorSpace outputColorSpace = GetOutputColorSpace();
+   const bool isHdr2020 = outputColorSpace != VPX::BackBufferColorSpace::SRGB; // HDR output, HDR10 or scRGB
+   // scRGB is written directly, unless a postprocess tail follows, which then receives HDR10 (see m_tonemapToPQ)
+   const bool isScRGB = outputColorSpace == VPX::BackBufferColorSpace::SCRGB && !m_tonemapToPQ;
    if (isHdr2020)
    {
       const float maxDisplayLuminance = outputWnd->GetHDRHeadRoom()
@@ -1370,13 +1389,25 @@ void RenderView::SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonema
       rd->m_FBShader->SetVector(ShaderUniform::exposure_wcg, r->m_exposure,
          (outputWnd->GetSDRWhitePoint() * 80.f)
             / maxDisplayLuminance, // Apply SDR whitepoint (1.0 -> white point in nits), then scale down by maximum luminance (in nits) of display to get a relative value before tonemapping, equal to 1/GetHDRHeadRoom()
-         maxDisplayLuminance / 10000.f, // Apply back maximum luminance in nits of display after tonemapping, scaled down to PQ limits (1.0 is 10000 nits)
-         1.f);
+         isScRGB ? maxDisplayLuminance / 80.f // Apply back maximum luminance in nits of display after tonemapping, scaled down to scRGB unit (1.0 is 80 nits)
+                 : maxDisplayLuminance / 10000.f, // Apply back maximum luminance in nits of display after tonemapping, scaled down to PQ limits (1.0 is 10000 nits)
+         isScRGB ? 3.f : 1.f); // Output: 1 = HDR10 (PQ), 3 = scRGB
 
-      float spline_params[6];
-      PrecompSplineTonemap(maxDisplayLuminance, spline_params);
-      rd->m_FBShader->SetVector(ShaderUniform::spline1, spline_params[0], spline_params[1], spline_params[2], spline_params[3]);
-      rd->m_FBShader->SetVector(ShaderUniform::spline2, spline_params[4], spline_params[5], 0.f, 0.f);
+      // Highlight mapping of the WCG technique (see fs_pp_tonemap.sc), live selectable for comparison
+      if (r->m_HDRHighlightMapping == 1 || r->m_HDRHighlightMapping == 2)
+      {
+         float eetf_params[4];
+         PrecompBT2390Tonemap(maxDisplayLuminance, eetf_params);
+         rd->m_FBShader->SetVector(ShaderUniform::spline1, eetf_params[0], eetf_params[1], eetf_params[2], eetf_params[3]);
+         rd->m_FBShader->SetVector(ShaderUniform::spline2, 0.f, 0.f, static_cast<float>(r->m_HDRHighlightMapping), maxDisplayLuminance);
+      }
+      else
+      {
+         float spline_params[6];
+         PrecompSplineTonemap(maxDisplayLuminance, spline_params);
+         rd->m_FBShader->SetVector(ShaderUniform::spline1, spline_params[0], spline_params[1], spline_params[2], spline_params[3]);
+         rd->m_FBShader->SetVector(ShaderUniform::spline2, spline_params[4], spline_params[5], 0.f, 0.f);
+      }
    }
    else
    {
@@ -1468,8 +1499,7 @@ RenderTarget* RenderView::ApplyTonemapping(RenderTarget* renderedRT, RenderTarge
    if (!r->m_embeddedRegions.empty() && (g_pplayer->GetInfoMode() == IF_NONE) && r->m_table->GetImage(r->m_table->m_imageColorGrade) != nullptr)
    {
       // The flags SetupTonemapping just set, with only the color grade cleared
-      VPX::Window* const outputWnd = m_outputWnd;
-      const bool isHdr2020 = outputWnd != nullptr && (g_pplayer->m_vrDevice == nullptr || IsMirror()) && outputWnd->IsWCGBackBuffer();
+      const bool isHdr2020 = GetOutputColorSpace() != VPX::BackBufferColorSpace::SRGB;
       rd->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade, //
          r->IsBloomEnabled() ? 1.f : 0.f, // Bloom
          (!isHdr2020 && (GetOutput()->GetColorFormat() != colorFormat::RGBA10)) ? 1.f : 0.f, // Dither
@@ -1712,7 +1742,7 @@ RenderTarget* RenderView::ApplyPostProcessedAntialiasing(RenderTarget* renderedR
 {
    Renderer* const r = m_renderer;
    RenderDevice* const rd = r->m_renderDevice;
-   const bool SMAA = r->m_FXAA == Quality_SMAA && r->m_stereo3D == STEREO_OFF;
+   const bool SMAA = r->m_FXAA == Quality_SMAA && (r->m_stereo3D == STEREO_OFF || rd->SupportLayeredRendering()); // Gate kept to fail on WebGPU (DX9 does not support stereo)
    const bool DLAA = r->m_FXAA == Standard_DLAA;
    const bool NFAA = r->m_FXAA == Fast_NFAA;
    const bool FXAA1 = r->m_FXAA == Fast_FXAA;
@@ -1720,7 +1750,7 @@ RenderTarget* RenderView::ApplyPostProcessedAntialiasing(RenderTarget* renderedR
    const bool FXAA3 = r->m_FXAA == Quality_FXAA;
    const bool FAAA = r->m_FXAA == Quality_FAAA;
 
-   if (r->m_FXAA == Quality_SMAA && r->m_stereo3D != STEREO_OFF)
+   if (r->m_FXAA == Quality_SMAA && r->m_stereo3D != STEREO_OFF && !rd->SupportLayeredRendering()) // Gate kept to fail on WebGPU (DX9 does not support stereo)
    {
       static unsigned int notifId = 0;
       notifId = g_pplayer->m_liveUI->PushNotification("SMAA is not supported in stereo modes", 5000, notifId);
@@ -1876,11 +1906,49 @@ RenderTarget* RenderView::ApplyUpscaling(RenderTarget* renderedRT, RenderTarget*
    assert(outputRT != renderedRT);
    rd->SetRenderTarget("Upscale"s, outputRT, outputRT == GetOutput() && !IsFullOutputArea());
    rd->AddRenderTargetDependency(renderedRT);
-   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, renderedRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, renderedRT->GetColorSampler(), SamplerFilter::SF_BILINEAR);
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_copy);
-   rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / renderedRT->GetWidth()), (float)(1.0 / renderedRT->GetHeight()), 1.0f, 1.0f);
+   rd->m_FBShader->SetVector(
+      ShaderUniform::w_h_height, (float)(1.0 / renderedRT->GetWidth()), (float)(1.0 / renderedRT->GetHeight()), (float)(1.0 / outputRT->GetWidth()), (float)(1.0 / outputRT->GetHeight()));
    DrawOutputQuad(rd->m_FBShader, outputRT);
    return outputRT;
+}
+
+VPX::BackBufferColorSpace RenderView::GetOutputColorSpace() const
+{
+   // The wide color gamut setup applies to the window being rendered to: the desktop display for the VR desktop scene, the playfield window otherwise
+   if (m_outputWnd == nullptr || (g_pplayer->m_vrDevice != nullptr && !IsMirror()))
+      return VPX::BackBufferColorSpace::SRGB;
+   return m_outputWnd->GetBackBufferColorSpace();
+}
+
+RenderTarget* RenderView::ApplyOutputEncoding(RenderTarget* renderedRT, RenderTarget* outputBackBuffer)
+{
+#if defined(ENABLE_BGFX)
+   Renderer* const r = m_renderer;
+   RenderDevice* const rd = r->m_renderDevice;
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+
+   assert(renderedRT != outputBackBuffer);
+   RenderTarget* outputRT = outputBackBuffer ? outputBackBuffer : GetPostProcessRenderTarget(renderedRT);
+   assert(outputRT != renderedRT);
+   rd->SetRenderTarget("Output Encoding"s, outputRT, outputRT == GetOutput() && !IsFullOutputArea());
+   rd->AddRenderTargetDependency(renderedRT);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, renderedRT->GetColorSampler(), SamplerFilter::SF_BILINEAR);
+   rd->m_FBShader->SetTechnique(ShaderTechnique::fb_output_encode);
+   rd->m_FBShader->SetVector(
+      ShaderUniform::w_h_height, (float)(1.0 / renderedRT->GetWidth()), (float)(1.0 / renderedRT->GetHeight()), (float)(1.0 / outputRT->GetWidth()), (float)(1.0 / outputRT->GetHeight()));
+   // HDR10 (PQ, 1.0 is 10000 nits) input to scRGB (linear, 1.0 is 80 nits) output (see fs_pp_copy.sc)
+   rd->m_FBShader->SetVector(ShaderUniform::exposure_wcg, 10000.f / 80.f, 1.f, 0.f, 0.f);
+   DrawOutputQuad(rd->m_FBShader, outputRT);
+   return outputRT;
+#else
+   return renderedRT;
+#endif
 }
 
 RenderTarget* RenderView::ApplyStereo(RenderTarget* renderedRT, RenderTarget* outputBackBuffer)
@@ -1970,42 +2038,6 @@ RenderTarget* RenderView::ApplyStereo(RenderTarget* renderedRT, RenderTarget* ou
             verts[1].x = verts[3].x = 1.f;
             rd->m_FBShader->SetInt(ShaderUniform::layer, 1);
             rd->DrawTexturedQuad(rd->m_FBShader, verts);
-         }
-
-         // Composite the UI on the desktop display, as it is submitted to the headset as a dedicated composition layer
-         if (RenderTarget* const uiLayer = g_pplayer->m_vrDevice->GetUIRenderTarget(); uiLayer != nullptr && r->m_vrDesktop != VRDesktopMode::Disabled)
-         {
-            rd->AddRenderTargetDependency(uiLayer);
-            const float uiW = static_cast<float>(uiLayer->GetWidth()), uiH = static_cast<float>(uiLayer->GetHeight());
-            // Same cropping as the mirrored eye texture (uv span), with position mapped through a pixel ortho transform
-            const float tu1 = static_cast<float>(x) / w, tv1 = static_cast<float>(y) / h;
-            const float tu2 = static_cast<float>(x + fw) / w, tv2 = static_cast<float>(y + fh) / h;
-            const Matrix3D ortho = Matrix3D::MatrixOrthoOffCenterRH(0.f, uiW, uiH, 0.f, 0.f, 1.f);
-            const Matrix3D orthoEyes[2] = { ortho, ortho }; // One per eye
-            // TODO the UI shader takes its vertex color from the VF_IMGUI COLOR0 attribute, which these Vertex3D_NoTex2 quads (and the one
-            // in RenderView::Render) lack: BGFX D3D11 reads it as R8G8B8A8_UINT from the position bytes, so the UI is garbage or invisible
-            // (OpenGL only works by chance, through the (1,1,1) normal at location 1). Use a textured copy shader, or a white VF_IMGUI quad
-            rd->m_uiShader->SetTechnique(ShaderTechnique::LiveUI_mono);
-            rd->m_uiShader->SetMatrix(ShaderUniform::matWorldView, orthoEyes, rd->m_nEyes);
-            rd->m_uiShader->SetVector(ShaderUniform::staticColor_Alpha, 0.f, 0.f, 0.f, 0.f);
-            rd->m_uiShader->SetVector(ShaderUniform::clip_plane, 0.f, 0.f, uiW, uiH);
-            rd->m_uiShader->SetTexture(ShaderUniform::tex_base_color, uiLayer->GetColorSampler());
-            Vertex3D_NoTex2 overlay[4] = { { 0.f, 0.f, 1.f, 1.f, 1.f, 1.f, tu1, tv1 }, { uiW, 0.f, 1.f, 1.f, 1.f, 1.f, tu2, tv1 }, { 0.f, uiH, 1.f, 1.f, 1.f, 1.f, tu1, tv2 },
-               { uiW, uiH, 1.f, 1.f, 1.f, 1.f, tu2, tv2 } };
-            rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
-            rd->SetRenderState(RenderState::SRCBLEND, RenderState::SRC_ALPHA);
-            rd->SetRenderState(RenderState::DESTBLEND, RenderState::INVSRC_ALPHA);
-            rd->SetRenderState(RenderState::BLENDOP, RenderState::BLENDOP_ADD);
-            if (r->m_vrDesktop == VRDesktopMode::Both)
-            {
-               overlay[0].x = overlay[2].x = 0.f;
-               overlay[1].x = overlay[3].x = uiW * 0.5f;
-               rd->DrawTexturedQuad(rd->m_uiShader, overlay, true);
-               overlay[0].x = overlay[2].x = uiW * 0.5f;
-               overlay[1].x = overlay[3].x = uiW;
-            }
-            rd->DrawTexturedQuad(rd->m_uiShader, overlay, true);
-            rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
          }
       }
 
@@ -2195,7 +2227,34 @@ void RenderView::Render()
 
    // Render live UI 3D content (editors overlays, selection, ...)
    if (m_renderOverlay3D)
+   {
       g_pplayer->m_liveUI->Render3D();
+#ifdef ENABLE_XR
+      if (r->m_stereo3D == STEREO_VR && !IsMirror())
+      {
+         constexpr int space = static_cast<int>(VPX::SpaceReference::Playfield);
+         ModelViewProj playfieldMvp(rd->m_nEyes);
+         for (int eye = 0; eye < rd->m_nEyes; eye++)
+         {
+            playfieldMvp.SetView(eye, m_spaceView[space][eye]);
+            playfieldMvp.SetProj(eye, m_spaceProj[space][eye]);
+         }
+         // The VR UI draw list writes no depth (it is executed post-process inside the stereo
+         // projection): stamp the panel's footprint into the scene depth so the color key
+         // passthrough does not punch its pixels through to the environment
+         if (r->m_vrApplyColorKey)
+         {
+            Vertex3Ds quad[4];
+            if (g_pplayer->m_vrDevice->GetUIQuadScene(quad))
+               g_pplayer->m_liveUI->RenderVRUIDepthStamp(quad, playfieldMvp);
+         }
+         // The non interactive overlay layer is world space geometry resting on the table glass:
+         // it is emitted inside the scene pass so it is physically depth tested against the scene
+         // (not in the VR desktop mirror view: it is part of the player's headset experience)
+         g_pplayer->m_liveUI->RenderOverlayVR(playfieldMvp);
+      }
+#endif
+   }
 
    // Keep latency low by proceeding input, ... (as next passes are not affected by the game logic)
    if (m_runGameLogic)
@@ -2217,7 +2276,10 @@ void RenderView::Render()
    // Add screen space reflections
    renderedRT = ApplyAdditiveScreenSpaceReflection(renderedRT);
 
-   // Clear embedded ancillary windows before updarting bloom & AO
+   // Clear embedded ancillary windows before updating bloom & AO
+   // TODO With SSR, renderedRT is the reflection buffer (no depth), so the depth under the embedded regions is not cleared and dynamic AO
+   //      (evaluated from GetBackBufferTexture() depth) darkens them with the hidden table. Also clear GetBackBufferTexture() then, with an
+   //      explicit dependency on the SSR pass (AddRenderTargetDependency(renderedRT)), as the pass sorter does not order a write after a read
    r->ClearEmbeddedAncillaryWindow(VPXWindowId::VPXWINDOW_Backglass, g_pplayer->m_backglassOutput, renderedRT);
    r->ClearEmbeddedAncillaryWindow(VPXWindowId::VPXWINDOW_ScoreView, g_pplayer->m_scoreViewOutput, renderedRT);
    r->ClearEmbeddedAncillaryWindow(VPXWindowId::VPXWINDOW_Topper, g_pplayer->m_topperOutput, renderedRT);
@@ -2249,8 +2311,14 @@ void RenderView::Render()
    const bool hasStereoPass = m_applyPostFX && r->m_stereo3Denabled && (r->m_stereo3D != STEREO_OFF);
 #endif
 
+   // scRGB holds linear values above 1.0, which the postprocess tail mishandles as it expects display referred 0..1 values (e.g. CAS clamps them,
+   // clipping highlights at 80 nits). With a tail, the tonemapping outputs HDR10 (perceptual 0..1 values) to the postprocess render targets,
+   // converted to scRGB at the end of the tail (see ApplyOutputEncoding)
+   const bool hasPostProcessTail = hasAntialiasPass || hasSharpenPass || hasStereoPass || hasUpscalerPass;
+   m_tonemapToPQ = hasPostProcessTail && GetOutputColorSpace() == VPX::BackBufferColorSpace::SCRGB;
+
    // Perform color grade LUT / dither / tonemapping, also applying bloom and AO
-   RenderTarget* const tonemapRT = ApplyTonemapping(renderedRT, (hasAntialiasPass || hasSharpenPass || hasStereoPass || hasUpscalerPass) ? GetPostProcessRenderTarget1() : GetOutput());
+   RenderTarget* const tonemapRT = ApplyTonemapping(renderedRT, hasPostProcessTail ? GetPostProcessRenderTarget1() : GetOutput());
 
    // Postprocess tail: ball motion blur, AA, sharpening, upscaling (skipped by views without postprocess, e.g. the VR desktop display scene render)
    if (m_applyPostFX)
@@ -2259,13 +2327,21 @@ void RenderView::Render()
       renderedRT = ApplyBallMotionBlur(renderedRT, tonemapRT);
 
       // Perform post processed anti aliasing
-      renderedRT = ApplyPostProcessedAntialiasing(renderedRT, (hasSharpenPass || hasStereoPass || hasUpscalerPass) ? nullptr : GetOutput());
+      renderedRT = ApplyPostProcessedAntialiasing(renderedRT, (hasSharpenPass || hasStereoPass || hasUpscalerPass || m_tonemapToPQ) ? nullptr : GetOutput());
 
       // Performs sharpening
-      renderedRT = ApplySharpening(renderedRT, (hasStereoPass || hasUpscalerPass) ? nullptr : GetOutput());
+      renderedRT = ApplySharpening(renderedRT, (hasStereoPass || hasUpscalerPass || m_tonemapToPQ) ? nullptr : GetOutput());
 
-      // Upscale: When using downscaled backbuffer (for performance reason), upscaling is done after postprocessing
-      renderedRT = ApplyUpscaling(renderedRT, hasStereoPass ? nullptr : GetOutput());
+      if (m_tonemapToPQ)
+      {
+         // Convert to scRGB, also upscaling (bilinear, like ApplyUpscaling) when writing to the output
+         renderedRT = ApplyOutputEncoding(renderedRT, hasStereoPass ? nullptr : GetOutput());
+      }
+      else
+      {
+         // Upscale: When using downscaled backbuffer (for performance reason), upscaling is done after postprocessing
+         renderedRT = ApplyUpscaling(renderedRT, hasStereoPass ? nullptr : GetOutput());
+      }
    }
    else
       renderedRT = tonemapRT; // Without postprocess, the tonemapped render is the final output
@@ -2283,62 +2359,41 @@ void RenderView::Render()
       g_pplayer->m_liveUI->RenderUI();
    }
 
-   // For OpenXR, the LiveUI is rendered to a dedicated mono render target submitted as a view locked quad composition
-   // layer (a head locked overlay rendered inside the world locked projection layer was shaken by the compositor
-   // reprojection). It is recorded before stereo to allow compositing it on the desktop display.
-   RenderTarget* xrUILayer = nullptr;
+   // For OpenXR, the LiveUI draw list is executed directly inside the stereo projection as world-space
+   // geometry: the UI pixel space is mapped onto the quad VRDevice::UpdateUIPointer raycasts for pointer
+   // input (anchored room-locked while interactive, head locked otherwise). This makes it part of the
+   // scene for color keying (which does not apply to composited layers) and reuses the scene's anchoring
+   // instead of a separate composition layer.
+   bool vrUIDrawn = false;
 #ifdef ENABLE_XR
    if (m_renderLiveUI && r->m_stereo3D == STEREO_VR)
-      xrUILayer = g_pplayer->m_vrDevice->GetUIRenderTarget();
-#endif
-   if (xrUILayer != nullptr)
    {
-      rd->SetRenderTarget("LiveUI"s, xrUILayer, false, true);
-      rd->Clear(clearType::TARGET, 0x00000000);
-      g_pplayer->m_liveUI->RenderUI();
-      if (rd->GetCurrentPass()->GetCommandCount() <= 1)
-         rd->GetCurrentPass()->ClearCommands();
+      constexpr int space = static_cast<int>(VPX::SpaceReference::Playfield);
+      ModelViewProj quadMvp(rd->m_nEyes);
+      for (int eye = 0; eye < rd->m_nEyes; eye++)
+      {
+         quadMvp.SetView(eye, m_spaceView[space][eye]);
+         quadMvp.SetProj(eye, m_spaceProj[space][eye]);
+      }
+      Vertex3Ds quad[4] = {}; // Degenerate (invisible) quad while the UI is not shown
+      const bool quadVisible = g_pplayer->m_vrDevice->GetUIQuadScene(quad);
+      rd->SetRenderTarget("LiveUI"s, renderedRT, true, true);
+      g_pplayer->m_liveUI->RenderUIVR(quad, quadMvp, quadVisible);
+      vrUIDrawn = true;
    }
+#endif
 
    // Apply stereo
    if (m_applyPostFX)
       renderedRT = ApplyStereo(renderedRT, GetOutput());
 
-   if (m_renderLiveUI && !uiBeforeStero && xrUILayer == nullptr)
+   if (m_renderLiveUI && !uiBeforeStero && !vrUIDrawn)
    {
       rd->SetRenderTarget("LiveUI"s, renderedRT, true, true);
       if (renderedRT == GetOutput() && !IsFullOutputArea()) // Clip the UI to this view's area of its shared output
          rd->GetCurrentPass()->m_areaOfInterest = GetOutputAreaClip();
       g_pplayer->m_liveUI->RenderUI();
    }
-
-#ifdef ENABLE_XR
-   if (IsMirror())
-   {
-      // Add the XR LiveUI render layer which is submitted to the HMD as a separate composition layer, so it needs to be composited back on the desktop display
-      if (RenderTarget* const uiLayer = g_pplayer->m_vrDevice->GetUIRenderTarget(); uiLayer != nullptr)
-      {
-         rd->AddRenderTargetDependency(uiLayer);
-         // TODO the UI shader gets no vertex color from this Vertex3D_NoTex2 quad (see the VR desktop composite in RenderView::ApplyStereo)
-         rd->m_uiShader->SetTechnique(ShaderTechnique::LiveUI_mono);
-         const Matrix3D ortho = Matrix3D::MatrixOrthoOffCenterRH(0.f, static_cast<float>(uiLayer->GetWidth()), static_cast<float>(uiLayer->GetHeight()), 0.f, 0.f, 1.f);
-         const Matrix3D orthoEyes[2] = { ortho, ortho }; // One per eye
-         rd->m_uiShader->SetMatrix(ShaderUniform::matWorldView, orthoEyes, rd->m_nEyes);
-         rd->m_uiShader->SetVector(ShaderUniform::staticColor_Alpha, 0.f, 0.f, 0.f, 0.f);
-         rd->m_uiShader->SetVector(ShaderUniform::clip_plane, 0.f, 0.f, static_cast<float>(uiLayer->GetWidth()), static_cast<float>(uiLayer->GetHeight()));
-         rd->m_uiShader->SetTexture(ShaderUniform::tex_base_color, uiLayer->GetColorSampler());
-         const float uiW = static_cast<float>(uiLayer->GetWidth()), uiH = static_cast<float>(uiLayer->GetHeight());
-         const Vertex3D_NoTex2 overlay[4] = { { 0.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f }, { uiW, 0.f, 1.f, 1.f, 1.f, 1.f, 1.f, 0.f }, { 0.f, uiH, 1.f, 1.f, 1.f, 1.f, 0.f, 1.f },
-            { uiW, uiH, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f } };
-         rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
-         rd->SetRenderState(RenderState::SRCBLEND, RenderState::SRC_ALPHA);
-         rd->SetRenderState(RenderState::DESTBLEND, RenderState::INVSRC_ALPHA);
-         rd->SetRenderState(RenderState::BLENDOP, RenderState::BLENDOP_ADD);
-         rd->DrawTexturedQuad(rd->m_uiShader, overlay, true);
-         rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
-      }
-   }
-#endif
 
    // The last rendered render target must be the output back buffer
    assert(renderedRT == GetOutput());

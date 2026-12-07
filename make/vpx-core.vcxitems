@@ -231,7 +231,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>ENABLE_OPENGL;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>ENABLE_BGFX;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Culture>0x0409</Culture>
       <AdditionalIncludeDirectories>$(SolutionDir)../gen;$(SolutionDir)../../src;$(SolutionDir)../../plugins;$(SolutionDir)../../plugins;$(SolutionDir)../../third-party/include/win32xx/include</AdditionalIncludeDirectories>
     </ResourceCompile>
@@ -387,7 +387,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>ENABLE_OPENGL;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>ENABLE_BGFX;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Culture>0x0409</Culture>
       <AdditionalIncludeDirectories>$(SolutionDir)../gen;$(SolutionDir)../../src;$(SolutionDir)../../plugins;$(SolutionDir)../../plugins;$(SolutionDir)../../third-party/include/win32xx/include</AdditionalIncludeDirectories>
     </ResourceCompile>
@@ -572,7 +572,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>ENABLE_OPENGL;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>ENABLE_BGFX;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Culture>0x0409</Culture>
       <AdditionalIncludeDirectories>$(SolutionDir)../gen;$(SolutionDir)../../src;$(SolutionDir)../../plugins;$(SolutionDir)../../plugins;$(SolutionDir)../../third-party/include/win32xx/include</AdditionalIncludeDirectories>
     </ResourceCompile>
@@ -756,7 +756,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>ENABLE_OPENGL;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>ENABLE_BGFX;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Culture>0x0409</Culture>
       <AdditionalIncludeDirectories>$(SolutionDir)../gen;$(SolutionDir)../../src;$(SolutionDir)../../plugins;$(SolutionDir)../../plugins;$(SolutionDir)../../third-party/include/win32xx/include</AdditionalIncludeDirectories>
     </ResourceCompile>
@@ -845,10 +845,14 @@
     <ClCompile Include="$(SolutionDir)/../../src/core/DynamicScript.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/extern.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/FileLocator.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/GameSession.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/LoadingUIController.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/ieditable.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/editablereg.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/pinundo.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/VPApp.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/AttractCapture.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/AudioLaneMixer.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/player.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/LayeredINIPropertyStore.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/SceneLayout.cpp" />
@@ -858,7 +862,11 @@
     <ClCompile Include="$(SolutionDir)/../../src/core/Settings.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/SettingsService.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/TableAudit.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/PhysicsProfileMigration.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/TableCatalog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/TableDB.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/TexturePreloader.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/TimerManager.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/TournamentFile.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/VPXPluginAPIImpl.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/VPXPluginPagedUI.cpp" />
@@ -880,6 +888,8 @@
     <ClCompile Include="$(SolutionDir)/../../src/math/matrix.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/math/Mesh.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/math/MeshGLTF.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/media/H264F4VEncoder.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/media/MediaPlayer.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/parts/ball.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/parts/bumper.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/parts/Collection.cpp" />
@@ -944,6 +954,9 @@
     <ClCompile Include="$(SolutionDir)/../../src/renderer/ViewSetup.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/renderer/VRDevice.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/renderer/Window.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/renderer/XRHMDMonitor.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/CaptureProgressScreen.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/LoadingScreen.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/EditorClipboard.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/LoadProgress.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/BallControl.cpp" />
@@ -959,6 +972,7 @@
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/ops/ArcOp.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/AreaLayout.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/AuditDialog.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/PhysicsProfileWizard.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/BlueprintContextMenu.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/BlueprintPane.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/BlueprintRenderContext.cpp" />
@@ -1007,16 +1021,32 @@
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/TriggerUIPart.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/ViewportPane.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/ViewportSidebar.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendDesktopRenderer.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendMedia.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendJukeboxOrder.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendNavView.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendUI.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendTheme.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUI.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/AudioSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/CabinetRender.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/CabinetSettingsPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/DeviceLayouts.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/DisplayProfileSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/DisplaySettingsPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendHomePage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendMediaManagerPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendNavigationPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendSettingsPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendTableInfoPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendTablePage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/GraphicSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/HomePage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIDefaultRenderer.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIDesktopRenderer.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIItem.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIWidgets.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InputDevicePage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InputProfilePage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/InputSettingsPage.cpp" />
@@ -1031,10 +1061,13 @@
 
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/PointOfViewSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/SensorSetupPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/StartupWizardModel.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/StartupWizardPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/StereoSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/TableMiscPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/TableOptionsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/TableRulesPage.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/TouchDevicePage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/VRSettingsPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/ingameui/SystemInfoPage.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/PinFontRegistrar.cpp" />
@@ -1088,6 +1121,7 @@
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/LayersListDialog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/MaterialDialog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/NotesDialog.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/PhysicsProfileWizardDialog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/PhysicsOptionsDialog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/RenderProbeDialog.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/win/dialogs/ResURIDialog.cpp" />
@@ -1147,6 +1181,7 @@
     <ClCompile Include="$(SolutionDir)/../../src/utils/bulb.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/CrashHandler.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/AppCommands.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/core/CaptureSpec.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/def.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/fileio.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/JSONSerializer.cpp" />
@@ -1616,67 +1651,67 @@
     <Image Include="$(SolutionDir)/../../src/assets/bumperskirt.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/ball.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/ball.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/bumper.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/bumper.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/decal.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/decal.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/flasher.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/flasher.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/flipper.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/flipper.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/gate.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/gate.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/kicker.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/kicker.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/light.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/light.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/lightseq.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/lightseq.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/plunger.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/plunger.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/primitive.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/primitive.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/ramp.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/ramp.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/reel.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/reel.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/refimage.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/refimage.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/rubber.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/rubber.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/spinner.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/spinner.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/target.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/target.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/textbox.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/textbox.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/timer.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/timer.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/trigger.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/trigger.webp">
       <FileType>Document</FileType>
     </Image>
-    <Image Include="$(SolutionDir)/../../src/assets/editor/wall.png">
+    <Image Include="$(SolutionDir)/../../src/assets/editor/wall.webp">
       <FileType>Document</FileType>
     </Image>
     <Image Include="$(SolutionDir)/../../src/assets/envmap.webp">
@@ -1716,7 +1751,6 @@
     <Image Include="$(SolutionDir)/../../src/ui/win/res/lightseq.ico" />
     <Image Include="$(SolutionDir)/../../src/ui/win/res/magnify.ico" />
     <Image Include="$(SolutionDir)/../../src/ui/win/res/options.ico" />
-    <Image Include="$(SolutionDir)/../../src/ui/win/res/PlayWarning.bmp" />
     <Image Include="$(SolutionDir)/../../src/ui/win/res/plunger.ico" />
     <Image Include="$(SolutionDir)/../../src/ui/win/res/primitive.ico" />
     <Image Include="$(SolutionDir)/../../src/ui/win/res/ramp.ico" />
@@ -1751,6 +1785,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)..\..\third-party\include\miniaudio\extras\miniaudio_libopus.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)..\..\third-party\include\miniaudio\extras\miniaudio_libvorbis.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)..\..\third-party\include\miniaudio\miniaudio.h" />
+    <ClInclude Include="$(SolutionDir)/../../plugins/plugins/MediaPlugin.h" />
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/MsgPlugin.h" />
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/PagedUIPlugin.h" />
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/ControllerPlugin.h" />
@@ -1768,6 +1803,9 @@
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/ResURIResolver.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/VPApp.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/AppCommands.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/AttractCapture.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/AudioLaneMixer.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/CaptureSpec.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/def.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/dispid.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/resourceid.h" />
@@ -1775,6 +1813,8 @@
     <ClInclude Include="$(SolutionDir)/../../src/core/editablereg.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/extern.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/FileLocator.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/GameSession.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/LoadingUIController.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/ieditable.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/main.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/pinundo.h" />
@@ -1793,7 +1833,11 @@
     <ClInclude Include="$(SolutionDir)/../../src/core/Settings_properties.inl" />
     <ClInclude Include="$(SolutionDir)/../../src/core/SettingsService.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/TableAudit.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/PhysicsProfileMigration.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/TableCatalog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/TableDB.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/TexturePreloader.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/core/TimerManager.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/TournamentFile.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/VPXPluginAPIImpl.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/VPXPluginPagedUI.h" />
@@ -1818,6 +1862,9 @@
     <ClInclude Include="$(SolutionDir)/../../src/math/MeshUtils.h" />
     <ClInclude Include="$(SolutionDir)/../../src/math/vector.h" />
     <ClInclude Include="$(SolutionDir)/../../src/math/ModelViewProj.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/media/H264F4VEncoder.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/media/LibAv.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/media/MediaPlayer.h" />
     <ClInclude Include="$(SolutionDir)/../../src/meshes/ballMesh.h" />
     <ClInclude Include="$(SolutionDir)/../../src/meshes/bulbLightMesh.h" />
     <ClInclude Include="$(SolutionDir)/../../src/meshes/bulbSocketMesh.h" />
@@ -1923,11 +1970,14 @@
     <ClInclude Include="$(SolutionDir)/../../src/renderer/VRDevice.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/Window.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/XRGraphicBackend.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/renderer/XRHMDMonitor.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/XRD3D11Backend.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/XRD3D12Backend.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/XRVulkanBackend.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/trace.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/typedefs3D.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/CaptureProgressScreen.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/LoadingScreen.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/EditorClipboard.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/LoadProgress.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/BallControl.h" />
@@ -1944,6 +1994,7 @@
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/ops/ArcOp.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/AreaLayout.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/AuditDialog.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/PhysicsProfileWizard.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/BlueprintPane.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/BlueprintRenderContext.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/BallUIPart.h" />
@@ -1996,16 +2047,34 @@
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/TriggerUIPart.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/ViewportPane.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/ViewportSidebar.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendDesktopRenderer.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendMedia.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendJukeboxOrder.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendNavView.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendUI.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/frontend/FrontendTheme.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUI.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/AudioSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/CabinetRender.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/CabinetSettingsPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/DeviceLayouts.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/DisplayProfileSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/DisplaySettingsPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendHomePage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendMediaManagerPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendNavigationPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendSettingsPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendTableInfoPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/FrontendTablePage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/GraphicSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/HomePage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIDefaultRenderer.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIDesktopRenderer.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIItem.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIPane.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIRenderer.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InGameUIWidgets.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InputDevicePage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InputProfilePage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/InputSettingsPage.h" />
@@ -2020,10 +2089,13 @@
 
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/PointOfViewSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/SensorSetupPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/StartupWizardModel.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/StartupWizardPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/StereoSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/TableMiscPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/TableOptionsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/TableRulesPage.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/TouchDevicePage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/VRSettingsPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/ingameui/SystemInfoPage.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/PinFontRegistrar.h" />
@@ -2080,6 +2152,7 @@
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/LayersListDialog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/MaterialDialog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/NotesDialog.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/PhysicsProfileWizardDialog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/RenderProbeDialog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/ResURIDialog.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/win/dialogs/ScriptErrorDialog.h" />

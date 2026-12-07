@@ -394,12 +394,12 @@ void PhysicsEngine::ResetPerFrameStats()
 
 void PhysicsEngine::OnFinishFrame()
 {
-   m_lastFlipTime = usec();
+   m_lastFlipTime = SDL_GetTicksNS() / 1000;
 }
 
 void PhysicsEngine::StartPhysics()
 {
-   m_startTime_usec = usec();
+   m_startTime_usec = SDL_GetTicksNS() / 1000;
    m_curPhysicsFrameTime = m_startTime_usec;
    m_nextPhysicsFrameTime = m_curPhysicsFrameTime + PHYSICS_STEPTIME;
    m_physicsStarted = true;
@@ -500,7 +500,7 @@ void PhysicsEngine::UpdatePhysics(uint64_t targetTimeUs)
       m_time_msec = (uint32_t)((m_curPhysicsFrameTime - m_startTime_usec) / 1000); // Get time in milliseconds for timers
       if (g_pplayer)
       {
-         g_pplayer->m_timeUpdateTimeStamp = usec();
+         g_pplayer->m_timeUpdateTimeStamp = SDL_GetTicksNS() / 1000;
          g_pplayer->m_time_sec = m_time_sec;
          g_pplayer->m_time_msec = m_time_msec;
       }
@@ -529,7 +529,7 @@ void PhysicsEngine::UpdatePhysics(uint64_t targetTimeUs)
       #if !defined(ENABLE_BGFX)
       if (g_pplayer && g_pplayer->m_minphyslooptime > 0)
       {
-         const uint64_t basetime = usec();
+         const uint64_t basetime = SDL_GetTicksNS() / 1000;
          const uint64_t targettime = ((uint64_t)g_pplayer->m_minphyslooptime * m_phys_iterations) + m_lastFlipTime;
          // If we're 3/4 of the way through the loop, fire a "controller sync" timer (timers with an interval set to -2) event so VPM can react to input.
          if (m_phys_iterations == 750 / ((int)g_pplayer->m_fps + 1))
@@ -547,7 +547,7 @@ void PhysicsEngine::UpdatePhysics(uint64_t targetTimeUs)
       // Anti hung mechanism
       if (g_pplayer && g_pplayer->m_playMode != Player::PlayMode::CaptureAttract)
       {
-         const uint64_t cur_time_usec = usec()
+         const uint64_t cur_time_usec = SDL_GetTicksNS() / 1000
             - delta_frame; //!! one could also do this directly in the while loop condition instead (so that the while loop will really match with the current time), but that leads to some stuttering on some heavy frames
 
          // hung in the physics loop over 200 milliseconds or the number of physics iterations to catch up on is high (i.e. very low/unplayable FPS)
@@ -632,6 +632,7 @@ void PhysicsEngine::PhysicsSimulateCycle(float dtime) // move physics forward to
    // PLOGD << "Cycle " << dtime;
 
    int StaticCnts = STATICCNTS; // maximum number of static counts
+   int stalledSteps = 0; // consecutive steps that did not change dtime (progress guard below)
    // it's okay to have this code outside of the inner loop, as the ball hitrects already include the maximum distance they can travel in that timespan
    m_hitoctree_dynamic.Update();
 
@@ -742,6 +743,21 @@ void PhysicsEngine::PhysicsSimulateCycle(float dtime) // move physics forward to
       // now update displacements to collide-contact or end of physics frame
       // !!!!! 2) move objects to hittime
 
+      // Progress guard: the static count above only bounds runs of tiny ball events. A step below half an ulp of dtime does not
+      // change it (dtime -= hittime), so a source repeating such times (e.g. a flipper stop) would spin here forever. After
+      // STATICCNTS stalled steps in a row, force STATICTIME steps (the ball event clamp), capped at dtime
+      if (dtime - hittime != dtime)
+         stalledSteps = 0;
+      else if (++stalledSteps > STATICCNTS)
+      {
+         if (!m_cycleGuardReported)
+         {
+            m_cycleGuardReported = true;
+            PLOGE << "Physics cycle not progressing (step " << hittime << " of " << dtime << "), forcing minimum steps";
+         }
+         hittime = min(dtime, STATICTIME);
+      }
+
       if (hittime > STATICTIME) StaticCnts = STATICCNTS; // allow more zeros next round
 
       for (size_t i = 0; i < m_vmover.size(); i++)
@@ -845,7 +861,9 @@ void PhysicsEngine::PhysicsSimulateCycle(float dtime) // move physics forward to
       m_contacts.clear();
 
       #ifdef C_BALL_SPIN_HACK
-         // hacky killing of ball spin on resting balls (very low and very high spinning)
+         // hacky killing of ball spin on resting balls (very low and very high spinning). V10_8 only: the V10_9 contact
+         // friction bleeds the spin of resting balls (this quench stopped a pinned ball's spin ~10x faster)
+         if (m_physicProfile == PhysicProfile::V10_8)
          for (HitBall *const hitBall : m_vballs)
          {
             if (hitBall->m_coll.m_hitdistance >= (float)PHYS_TOUCH)

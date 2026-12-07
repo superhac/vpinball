@@ -125,14 +125,17 @@ void VPinballLib::AppIterate()
 
          m_captureInProgress = true;
 
-         g_pplayer->m_renderer->m_renderDevice->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, { imagePath },
-            [this, imagePath](bool success) {
+         g_pplayer->m_renderer->m_renderDevice->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, {}, { imagePath },
+            [this, imagePath](bool success)
+            {
                m_captureInProgress = false;
 
-               if (success) {
+               if (success)
+               {
                   PLOGI.printf("Screenshot saved: %s", imagePath.string().c_str());
                }
-               else {
+               else
+               {
                   PLOGE.printf("Failed to save screenshot: %s", imagePath.string().c_str());
                }
 
@@ -218,7 +221,7 @@ bool VPinballLib::PollAppEvent(SDL_Event& event)
    if (m_inAppIterate)
       return false;
 
-   if (!m_playerReadySent && g_pplayer && g_pplayer->m_isLoading) {
+   if (!m_playerReadySent && g_pplayer && g_pplayer->m_isLoading && g_pplayer->m_loadingUI.m_pushedFrames >= 3) {
       m_playerReadySent = true;
       SendEvent(VPINBALL_EVENT_PLAYER_READY, nullptr);
    }

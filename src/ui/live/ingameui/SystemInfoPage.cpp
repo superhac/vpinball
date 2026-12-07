@@ -19,6 +19,46 @@ namespace
 {
    string FormatKHz(unsigned int sampleRate) { return std::format("{:g} kHz", sampleRate / 1000.0); }
 
+   // Name of the color format of a render target (the actual backend format for BGFX)
+   string FormatName(const RenderTarget* rt)
+   {
+      if (rt == nullptr)
+         return "N/A"s;
+#if defined(ENABLE_BGFX)
+      switch (rt->GetCoreColorFormat())
+      {
+      case bgfx::TextureFormat::RGBA8:    return "RGBA8"s;
+      case bgfx::TextureFormat::BGRA8:    return "BGRA8"s;
+      case bgfx::TextureFormat::RGB10A2:  return "RGB10A2"s;
+      case bgfx::TextureFormat::RG11B10F: return "RG11B10F"s;
+      case bgfx::TextureFormat::RGBA16F:  return "RGBA16F"s;
+      case bgfx::TextureFormat::RGBA32F:  return "RGBA32F"s;
+      default: return std::format("bgfx format {}", static_cast<int>(rt->GetCoreColorFormat()));
+      }
+#else
+      // If chain, as some colorFormat values are aliases of each other under OpenGL
+      const colorFormat format = rt->GetColorFormat();
+      if (format == colorFormat::RGBA8)   return "RGBA8"s;
+#if defined(ENABLE_OPENGL)
+      if (format == colorFormat::SRGBA8)  return "SRGBA8"s;
+#endif
+      if (format == colorFormat::RGBA10)  return "RGB10A2"s;
+      if (format == colorFormat::RGBA16F) return "RGBA16F"s;
+      if (format == colorFormat::RGBA32F) return "RGBA32F"s;
+      return std::format("format {}", static_cast<int>(format));
+#endif
+   }
+
+   string ColorSpaceName(const VPX::BackBufferColorSpace colorSpace)
+   {
+      switch (colorSpace)
+      {
+      case VPX::BackBufferColorSpace::HDR10_PQ: return "HDR10"s;
+      case VPX::BackBufferColorSpace::SCRGB:    return "scRGB"s;
+      default: return "SDR"s;
+      }
+   }
+
    // imgui_markdown has no escape character: names are inserted after a no-break space, whitespace before a '*' or '_' becomes a
    // no-break space (an emphasis needs whitespace before it), so do line breaks (a line start allows headings and lists), and square
    // brackets are shown as parentheses (a '[' followed by a ']' forms a link with any later '(' of the line)
@@ -82,16 +122,36 @@ void SystemInfoPage::BuildPage()
    info << std::format(" *Visual Pinball*: {} \n", VP_VERSION_STRING_FULL_LITERAL);
    info << std::format(" *Logical CPU cores*: {}\n", g_app->GetLogicalNumberOfProcessors());
    info << std::format(" *GPU*: {} ({})\n", g_pplayer->m_renderer->m_renderDevice->m_GPU_name, g_pplayer->m_renderer->m_renderDevice->m_driver_name);
-   // 2 reasons HDR can be off: display is not in HDR mode so no HDR10 backbuffer (see allowHDR10ColorSpace),
-   // or it is, and something else declined (= video capture, anaglyph stereo, VR, or a backend without HDR10 swap chains)
+   // 2 reasons HDR can be off: display is not in HDR mode so no HDR backbuffer (see allowHDRColorSpace),
+   // or it is, and something else declined (= video capture, anaglyph stereo, VR, or a backend without HDR10/scRGB swap chains)
    const VPX::Window* const outputWnd = g_pplayer->m_renderer->m_renderDevice->m_outputWnd[0];
-   const char* const hdrState = outputWnd->IsWCGBackBuffer() ? "enabled"
-                              : outputWnd->IsWCGDisplay()    ? "disabled (display is in HDR mode)"
-                                                             : "disabled (display is not in HDR mode)";
-   info << std::format(" *Display*: HDR {}, Refresh Rate: {} Hz, Resolution: {}x{}, Touch {}\n\n",
-      hdrState, g_pplayer->m_playfieldWnd->GetRefreshRate(),
-      outputWnd->GetPixelWidth(), outputWnd->GetPixelHeight(),
+   const char* const hdrState = outputWnd->GetBackBufferColorSpace() == VPX::BackBufferColorSpace::HDR10_PQ ? "enabled (HDR10)"
+                              : outputWnd->GetBackBufferColorSpace() == VPX::BackBufferColorSpace::SCRGB    ? "enabled (scRGB)"
+                              : outputWnd->IsWCGDisplay()                                                    ? "disabled (display is in HDR mode)"
+                                                                                                             : "disabled (display is not in HDR mode)";
+   // The post process buffer is only allocated when used (antialiasing, sharpening, upscaling or stereo), N/A otherwise.
+   // In VR, the backbuffer is the headset swapchain image (bound while a frame is prepared) and the buffers are the ones of the headset view
+   const RenderView* const primaryView = g_pplayer->m_renderer->GetPrimaryView();
+   const char* const vrLabel = g_pplayer->IsVR() ? " (VR)" : "";
+   info << std::format(" *Display*: HDR {}, Backbuffer: {}{}, Postprocess Buffer: {}{}, Refresh Rate: {} Hz, Resolution: {}x{}, Touch {}\n",
+      hdrState, FormatName(outputWnd->GetBackBuffer()), vrLabel, FormatName(primaryView ? primaryView->GetAllocatedPostProcessRenderTarget1() : nullptr), vrLabel,
+      g_pplayer->m_playfieldWnd->GetRefreshRate(), outputWnd->GetPixelWidth(), outputWnd->GetPixelHeight(),
       (g_pplayer->m_pininput.HasTouchInput() ? "enabled" : "disabled"));
+
+   // Levels used for the HDR output (as in RenderView::SetupTonemapping), and output format of the ancillary windows (see Player.HDRAncillaryWindows)
+   string hdrLevels; // Empty for SDR output
+   if (outputWnd->IsWCGBackBuffer())
+   {
+      const float sdrWhiteNits = outputWnd->GetSDRWhitePoint() * 80.f;
+      hdrLevels = std::format("SDR White: {:.0f} nits, Peak: {:.0f} nits, ", sdrWhiteNits, outputWnd->GetHDRHeadRoom() * sdrWhiteNits);
+   }
+   string ancillary;
+   const std::pair<const char*, const VPX::RenderOutput*> ancillaryOutputs[] = {
+      { "Backglass", &g_pplayer->m_backglassOutput }, { "Score View", &g_pplayer->m_scoreViewOutput }, { "Topper", &g_pplayer->m_topperOutput } };
+   for (const auto& [name, output] : ancillaryOutputs)
+      if (output->GetMode() == VPX::RenderOutput::OM_WINDOW && output->GetWindow() != nullptr)
+         ancillary += std::format("{}{} {}", ancillary.empty() ? "" : ", ", name, ColorSpaceName(output->GetWindow()->GetBackBufferColorSpace()));
+   info << std::format(" *HDR*: {}Ancillary Windows: {}\n\n", hdrLevels, ancillary.empty() ? "none"s : ancillary);
 
    // Audio outputs, plugin audio streams and table sounds
    if (const VPX::AudioPlayer* const audio = g_pplayer->m_audioPlayer.get(); audio)

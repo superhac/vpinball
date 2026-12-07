@@ -73,6 +73,7 @@ EditorUI::EditorUI(LiveUI &liveUI)
    , m_renderer(m_player->m_renderer)
    , m_chrome(*this)
    , m_auditDialog(*this)
+   , m_physicsProfileWizard(*this)
    , m_inspectionModal(*this)
    , m_partLibrary(*this)
    , m_scriptPanel(*this)
@@ -194,6 +195,7 @@ void EditorUI::Close()
    ExitPointEditMode(false);
    RestorePartsVisibility();
    m_auditDialog.Close();
+   m_physicsProfileWizard.Close();
    m_inspectionModal.Close();
    m_partLibrary.CancelPlacement(); // Drops a pending pack placement; the part library and script areas stay in the layout
    SaveAreaLayoutSettings(); // The layout and the view setups survive the session end
@@ -207,12 +209,10 @@ void EditorUI::Close()
 void EditorUI::SetTable(PinTable *const table)
 {
    assert(table != nullptr);
-   // Only tables of a same base table / live copy pair are supported (guaranteed by the player's SetTable)
-   PinTable *const baseTable = m_table->m_liveBaseTable ? m_table->m_liveBaseTable : m_table;
-   assert(table == baseTable || table->m_liveBaseTable == baseTable);
+   // The editor state is bound to the previous table's editables: drop it all, whatever the relation between the tables
    m_table = table;
 
-   // Drop all the state bound to the previous table's editables (undo is bound to the base table which outlives the switch)
+   // Drop all the state bound to the previous table's editables
    m_lastOp.type = LastOperation::Type::None;
    if (m_pointEditPart)
       m_pointEditPart->SetPointEditContext(nullptr);
@@ -234,6 +234,7 @@ void EditorUI::SetTable(PinTable *const table)
    m_addPartType = eItemInvalid;
    m_partLibrary.CancelPlacement();
    m_auditDialog.OnTableSwitch(); // Its findings reference the previous table's parts and assets
+   m_physicsProfileWizard.OnTableSwitch();
 }
 
 void EditorUI::OnScriptError(const ScriptInterpreter::ErrorType type, const int line, const int column, const string &description, const vector<string> &stackDump)
@@ -255,10 +256,26 @@ void EditorUI::PlayTest()
          vp->GetView()->SetRenderScene(false); // The leaf is hidden while a playtest table is stacked
 }
 
+bool EditorUI::IsVRHeadsetAvailable()
+{
+   // HMD availability is probed in the background by the monitor (creating the OpenXR instance
+   // starts the runtime inline and may block for seconds, e.g. SteamVR's vrserver). The probe
+   // instance is kept alive so a headset connected while the editor is open is detected without
+   // restarting the runtime, and torn down while a real VR session owns the instance slot.
+   if (m_vrMonitorLease == nullptr)
+      m_vrMonitorLease = VPX::XR::HMDMonitor::Get().AcquireLease();
+   return VPX::XR::HMDMonitor::Get().GetAvailability() == VPX::XR::HMDMonitor::Availability::Available;
+}
+
 void EditorUI::PlayTestVR()
 {
    if (IsInspectMode() || m_table->IsLocked() || m_fileOp != nullptr)
       return;
+   if (!IsVRHeadsetAvailable())
+   {
+      m_liveUI.PushNotification("No VR headset detected"s, 8000);
+      return;
+   }
    // The editor visibility overrides must not leak into the duplicated table used for the play session
    RestorePartsVisibility();
    PinTable *const liveTable = m_table->CopyForPlay();
@@ -540,6 +557,9 @@ void EditorUI::StartFileOp(std::unique_ptr<AsyncFileOp> op)
          RestorePartsVisibility(); // Save the authored visibility, not the editor display state
       AsyncFileOp *const fileOp = op.get();
       PinTable *const table = op->saveTable != nullptr ? op->saveTable : m_table;
+      // Invalid reference cleanup mutates the table (part fields and the material/texture lookup maps): it must run
+      // here, on the UI thread, as the save worker thread runs while the render thread keeps reading the table
+      table->RemoveInvalidReferences();
       op->worker = std::thread(
          [fileOp, table]()
          {
@@ -857,6 +877,7 @@ void EditorUI::RenderUI()
             vp->SetRendering(false);
    }
    m_auditDialog.Render();
+   m_physicsProfileWizard.Render();
    m_inspectionModal.Render();
    m_partLibrary.Update();
    m_scriptPanel.Update();
@@ -2094,6 +2115,8 @@ void EditorUI::ScaleMultiSel(const float scalex, const float scaley, const Verte
 
 void EditorUI::TranslateMultiSel(const Vertex2D &offset)
 {
+   if (m_table->IsLocked())
+      return; // Like the move gizmo (arrow key nudge, Translate dialog)
    if (m_pointEditPart)
    {
       if (m_pointEditPart->GetEditable()->IsUILocked())
@@ -2200,32 +2223,32 @@ std::shared_ptr<Sampler> EditorUI::PartTypeIcon(const ItemTypeEnum type)
 {
    if (const auto it = m_partTypeIcons.find(type); it != m_partTypeIcons.end())
       return it->second;
-   // Part icons from src/assets/editor/*.png (vector sources in tools/editor-icons); eItemInvalid maps to the reference image icon
+   // Part icons from src/assets/editor/*.webp (vector sources in tools/editor-icons); eItemInvalid maps to the reference image icon
    const char *file = nullptr;
    switch (type)
    {
-   case eItemSurface: file = "editor/wall.png"; break;
-   case eItemGate: file = "editor/gate.png"; break;
-   case eItemRamp: file = "editor/ramp.png"; break;
-   case eItemFlipper: file = "editor/flipper.png"; break;
-   case eItemPlunger: file = "editor/plunger.png"; break;
-   case eItemBall: file = "editor/ball.png"; break;
-   case eItemBumper: file = "editor/bumper.png"; break;
-   case eItemSpinner: file = "editor/spinner.png"; break;
-   case eItemTimer: file = "editor/timer.png"; break;
-   case eItemTrigger: file = "editor/trigger.png"; break;
-   case eItemLight: file = "editor/light.png"; break;
-   case eItemKicker: file = "editor/kicker.png"; break;
-   case eItemHitTarget: file = "editor/target.png"; break;
-   case eItemDecal: file = "editor/decal.png"; break;
-   case eItemTextbox: file = "editor/textbox.png"; break;
-   case eItemDispReel: file = "editor/reel.png"; break;
-   case eItemLightSeq: file = "editor/lightseq.png"; break;
-   case eItemPrimitive: file = "editor/primitive.png"; break;
-   case eItemFlasher: file = "editor/flasher.png"; break;
-   case eItemRubber: file = "editor/rubber.png"; break;
-   case eItemInvalid: file = "editor/refimage.png"; break;
-   case eItemTable: file = "vpinball.png"; break;
+   case eItemSurface: file = "editor/wall.webp"; break;
+   case eItemGate: file = "editor/gate.webp"; break;
+   case eItemRamp: file = "editor/ramp.webp"; break;
+   case eItemFlipper: file = "editor/flipper.webp"; break;
+   case eItemPlunger: file = "editor/plunger.webp"; break;
+   case eItemBall: file = "editor/ball.webp"; break;
+   case eItemBumper: file = "editor/bumper.webp"; break;
+   case eItemSpinner: file = "editor/spinner.webp"; break;
+   case eItemTimer: file = "editor/timer.webp"; break;
+   case eItemTrigger: file = "editor/trigger.webp"; break;
+   case eItemLight: file = "editor/light.webp"; break;
+   case eItemKicker: file = "editor/kicker.webp"; break;
+   case eItemHitTarget: file = "editor/target.webp"; break;
+   case eItemDecal: file = "editor/decal.webp"; break;
+   case eItemTextbox: file = "editor/textbox.webp"; break;
+   case eItemDispReel: file = "editor/reel.webp"; break;
+   case eItemLightSeq: file = "editor/lightseq.webp"; break;
+   case eItemPrimitive: file = "editor/primitive.webp"; break;
+   case eItemFlasher: file = "editor/flasher.webp"; break;
+   case eItemRubber: file = "editor/rubber.webp"; break;
+   case eItemInvalid: file = "editor/refimage.webp"; break;
+   case eItemTable: file = "vpinball.webp"; break;
    default: break;
    }
    std::shared_ptr<Sampler> icon;
@@ -2661,16 +2684,15 @@ void EditorUI::DeleteParts(const vector<IEditable *> &parts)
 {
    if (m_table->IsLocked() || IsInspectMode())
       return;
-   // Balls are runtime objects and parts without a part group are live objects: they can not be deleted
-   // (and stay selected). Root part groups are group-less by definition but they can be deleted.
+   // Parts without a part group are live objects: they can not be deleted (and stay selected).
+   // Root part groups are group-less by definition but they can be deleted.
    vector<IEditable *> partsToDelete;
    int locked = 0;
    for (IEditable *const edit : parts)
    {
       if (edit->IsUILocked())
          ++locked;
-      else if (edit->GetItemType() != eItemBall && (edit->GetPartGroup() != nullptr || edit->GetItemType() == eItemPartGroup)
-         && std::ranges::find(partsToDelete, edit) == partsToDelete.end())
+      else if ((edit->GetPartGroup() != nullptr || edit->GetItemType() == eItemPartGroup) && std::ranges::find(partsToDelete, edit) == partsToDelete.end())
          partsToDelete.push_back(edit);
    }
    NotifyLockedParts(locked);
@@ -2679,12 +2701,11 @@ void EditorUI::DeleteParts(const vector<IEditable *> &parts)
    //   they can no longer be listed, selected nor deleted (keep at least one root group?)
    // - the group content expansion below ignores the UI lock: the locked parts of an unlocked group are deleted silently
    //   (refuse a group with a locked descendant?)
-   // - balls are skipped by the expansion and keep pointing to the deleted group, only kept alive by the undo record
    // Delete group content, nested groups included (partsToDelete grows while iterating)
    for (size_t i = 0; i < partsToDelete.size(); i++)
       if (partsToDelete[i]->GetItemType() == eItemPartGroup)
          for (IEditable *const edit : m_table->GetParts())
-            if (edit->GetPartGroup() == partsToDelete[i] && edit->GetItemType() != eItemBall && std::ranges::find(partsToDelete, edit) == partsToDelete.end())
+            if (edit->GetPartGroup() == partsToDelete[i] && std::ranges::find(partsToDelete, edit) == partsToDelete.end())
                partsToDelete.push_back(edit);
    if (partsToDelete.empty())
       return;
@@ -2702,6 +2723,8 @@ void EditorUI::DeleteParts(const vector<IEditable *> &parts)
       }
       // Release the player side resources (restored by PinUndo::Undo), the render ones at the end of the frame as the render thread may still use them.
       // The release runs on the render thread: an undelete that happens before it must not touch the render state (see PinUndo::Undo)
+      if (edit->GetItemType() == eItemBall)
+         m_player->RemoveBallFromSession(static_cast<Ball *>(edit));
       if (edit->GetIHitable())
          m_player->m_physics->Remove(edit);
       if (edit->m_phittimer)
@@ -3166,10 +3189,8 @@ void EditorUI::AddPointOnNearestSegment()
       ViewportPane *const vp = GetTargetViewport();
       if (vp == nullptr)
          return;
-      // The pane unprojects in the reference space its view currently renders in: re-express in the edited part's space
-      const Vertex2D p = vp->UnprojectToPlane(ImGui::GetMousePos(), z);
-      const Vertex3Ds a = Matrix3D::MatrixInverse(vp->PartSpaceToView(m_pointEditPart->GetEditable())) * Vertex3Ds(p.x, p.y, z);
-      pos = Vertex2D(a.x, a.y);
+      // Plane at z of the edited part's reference space (the pane's view may render in another one)
+      pos = vp->UnprojectToPlane(ImGui::GetMousePos(), z, Matrix3D::MatrixInverse(vp->PartSpaceToView(m_pointEditPart->GetEditable())));
    }
    m_undo.BeginUndo();
    m_undo.MarkForUndo(m_pointEditPart->GetEditable());
@@ -3465,6 +3486,7 @@ void EditorUI::LoadAreaLayoutSettings()
    m_hoverLeaf = -1;
    CancelAreaInteraction(false);
    m_hoverVp = nullptr;
+   m_lastHoverVp = nullptr;
    m_captureVp = nullptr;
    if (settings.GetEditor_AlwaysViewScript() && !m_layout.IsHosted(AreaType::Script))
       ShowAreaEditor(AreaType::Script); // The editor option keeps a script area open
@@ -3763,9 +3785,13 @@ void EditorUI::RenderAreas()
       {
          vp->SetRendering(shown[id]);
          if (!shown[id])
+         {
             vp->m_hovered = vp->m_active = false; // A pane that is not drawn must not keep stale item state
+            if (m_lastHoverVp == vp)
+               m_lastHoverVp = nullptr;
+         }
          else if (vp->m_hovered || vp->IsSidebarHovered())
-            m_hoverVp = vp; // The sidebar counts as a pane hover for key routing (N and friends still target it)
+            m_hoverVp = m_lastHoverVp = vp; // The sidebar counts as a pane hover for key routing (N and friends still target it)
       }
       else if (auto *const bp = dynamic_cast<BlueprintPane *>(view.get()))
       {
@@ -4363,10 +4389,8 @@ Vertex2D EditorUI::TablePosAt(const ImVec2 &pos) const
             return bp->Unproject(pos);
          if (const auto *const vp = dynamic_cast<ViewportPane *>(it->second.get()); vp != nullptr)
          {
-            // The pane unprojects in the reference space its view currently renders in: re-express in the playfield space
-            const Vertex2D p = vp->UnprojectToPlane(pos, 0.f);
-            const Vertex3Ds pf = vp->ViewSpaceTransform() * Vertex3Ds(p.x, p.y, 0.f);
-            return Vertex2D(pf.x, pf.y);
+            // Playfield plane (the pane's view may render in another reference space)
+            return vp->UnprojectToPlane(pos, 0.f, vp->ViewSpaceTransform());
          }
       }
    }
@@ -4376,7 +4400,8 @@ Vertex2D EditorUI::TablePosAt(const ImVec2 &pos) const
 ViewportPane *EditorUI::GetTargetViewport() const
 {
    // The pane that owns viewport actions: the flying pane (its view covers the window), else the
-   // one captured by an in-progress mouse drag, else the one under the mouse, else the first one.
+   // one captured by an in-progress mouse drag, else the one under the mouse, else the last hovered
+   // one (the mouse is over the menu bar or another area), else the first one.
    // A Render Preview pane is display-only: it is never the target.
    for (const auto &[id, view] : m_areaViews)
       if (auto *const vp = dynamic_cast<ViewportPane *>(view.get()); vp != nullptr && vp->m_viewType != ViewMode::PreviewCam && vp->m_flyMode)
@@ -4389,6 +4414,8 @@ ViewportPane *EditorUI::GetTargetViewport() const
       return m_captureVp;
    if (m_hoverVp != nullptr && m_hoverVp->m_viewType != ViewMode::PreviewCam)
       return m_hoverVp;
+   if (m_lastHoverVp != nullptr && m_lastHoverVp->m_viewType != ViewMode::PreviewCam)
+      return m_lastHoverVp;
    for (const auto &[id, view] : m_areaViews)
       if (auto *const vp = dynamic_cast<ViewportPane *>(view.get()); vp != nullptr && vp->m_viewType != ViewMode::PreviewCam)
          return vp;

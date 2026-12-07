@@ -128,8 +128,9 @@ class HitSpinner;
 // under the 10.9 physics profile and the ball-tracking animation under all profiles
 struct SwingLamina
 {
-   // True when the ball may touch the lamina inside its sweep zone.
-   bool IsInsideZone(const BallS& ball) const;
+   // True when the ball may touch the lamina inside its sweep zone. ballSized (V10_9): the margin around the swept lamina is the
+   // ball radius (plus the lamina half thickness and the contact slack), else the legacy zone (PHYS_SKIN margin, legacy z window)
+   bool IsInsideZone(const BallS& ball, const bool ballSized) const;
    // Solves the lamina applied angle matching the contact at a given swing-plane
    // position (s along m_normal, h below the pivot axis, u along the axis),
    // picking the reachable root closest to curApplied, and the normal from the
@@ -139,8 +140,8 @@ struct SwingLamina
    // angle would be reached by sweeping the lamina through the ball: the contact
    // then presses the lamina in place instead of being followed
    bool SolveContact(const float s, const float h, const float u, const float ballRadius, const float curApplied, float& applied, bool& blocked, Vertex3Ds& normal) const;
-   // True when the ball overlaps the lamina set at the given applied angle
-   bool Overlaps(const BallS& ball, const float applied, Vertex3Ds& normal, const float slack = 0.f) const;
+   // True when the ball overlaps the lamina set at the given applied angle (penetration: its depth, without the slack)
+   bool Overlaps(const BallS& ball, const float applied, Vertex3Ds& normal, const float slack = 0.f, float* const penetration = nullptr) const;
    // True when moving the lamina from curApplied to applied sweeps a lamina end
    // through the ball's center in the swing plane. The ball is given by its s
    // coordinate and its polar position around the pivot (rv = |(s, h)|,
@@ -154,9 +155,11 @@ struct SwingLamina
    // Time at which the ball's straight motion reaches contact of the lamina
    // frozen at curApplied, or -1 (returns the swing-plane position in s, h, u)
    float HitTestContact(const BallS& ball, const float dtime, const float curApplied, float& s, float& h, float& u) const;
-   // Recomputes the interaction zone extents along m_normal: the lamina tip
-   // sweep over the applied angle range plus a ball radius margin
+   // Recomputes the lamina tip sweep extents along m_normal over the applied angle range (IsInsideZone adds the margin)
    void UpdateZone(const float appliedMin, const float appliedMax);
+   // Height range swept by the lamina (any angle)
+   float GetSweepZLow()  const { return m_pivotZ - max(fabsf(m_alongMin), fabsf(m_alongMax)); }
+   float GetSweepZHigh() const { return m_pivotZ + max(fabsf(m_alongMin), fabsf(m_alongMax)); }
 
    Vertex2D m_tangent = Vertex2D(1.f, 0.f); // axis direction
    Vertex2D m_normal  = Vertex2D(0.f, 1.f); // direction the lamina tips toward for positive applied angles
@@ -165,8 +168,8 @@ struct SwingLamina
    float m_halfSpan = 0.f; // extent of the lamina along the axis
    float m_alongMin = 0.f, m_alongMax = 0.f; // lamina extent along the rod direction (0 = pivot, + = hanging)
    float m_halfThick= 0.f; // wire section radius / plate half thickness
-   float m_zoneSMin = 0.f, m_zoneSMax = 0.f; // interaction zone extents along m_normal
-   float m_zoneZLow = 0.f, m_zoneZHigh = 0.f;
+   float m_sweepSMin = 0.f, m_sweepSMax = 0.f; // lamina tip sweep extents along m_normal (no margin)
+   float m_zoneZLow = 0.f, m_zoneZHigh = 0.f;  // legacy interaction zone z window (V10_8; V10_9 only draws the zone at m_zoneZLow)
 };
 
 class SpinnerMoverObject final : public MoverObject
@@ -197,7 +200,7 @@ public:
 class HitSpinner final : public HitObject
 {
 public:
-   HitSpinner(Spinner* const pspinner, const float height);
+   HitSpinner(Spinner* const pspinner, const float height, PhysicProfile profile = PhysicProfile::V10_8);
 
    float HitTest(const BallS& ball, const float dtime, CollisionEvent& coll) const override;
    int GetType() const override { return eSpinner; }
@@ -238,6 +241,10 @@ public:
    // Tracks the balls inside the crossing region and fires a Hit event on each
    // axis-plane crossing, like the legacy axis segment did (10.9 only)
    void TrackAxisCrossings();
+   // Direction (+1/-1 applied angle) in which a ball touching the wire/plate at swing-plane position (s, h) with the given contact
+   // normal pushes it, 0 when it cannot (contact on the pivot, grazing incidence). lever: displacement of the contact point along
+   // the normal per +1 rad of applied angle
+   int PushDirection(const float curApplied, const float s, const float h, const Vertex3Ds& normal, float& lever) const;
 
    Gate *m_pgate;
    HitGate* m_pHitGate = nullptr; // Collider owning this mover (set at construction, for hit events)
@@ -256,7 +263,7 @@ public:
    // length): drives the ball-tracking animation under all profiles and the
    // contact collider model under the 10.9 profile
    SwingLamina m_lamina;
-   float m_axisHalfSpan = 0.f; // legacy axis segment extent along the axis (crossing Hit events, 10.9)
+   float m_axisHalfSpan = 0.f; // axis segment half length, the ball radius is added (crossing Hit events, 10.9)
    vector<HitBall*> m_balls;   // balls inside the crossing region (10.9 only)
    vector<float> m_ballS;      // their last seen s position along m_normal
    bool m_atLimit = false;     // the wire/plate stays at its max angle (EOS fired once per stay)
@@ -267,6 +274,8 @@ class HitGate final : public HitObject
 public:
    // profile selects the collider model: legacy rigid segments, or the 10.9+ interaction zone
    HitGate(Gate* const pgate, const float height, PhysicProfile profile = PhysicProfile::V10_8);
+   // Per gate type, in gate lengths: half span along the axis, hanging depth, wire radius / plate half thickness
+   static void GetLaminaShape(const GateType type, float& halfSpan, float& depth, float& halfThick);
 
    float HitTest(const BallS& ball, const float dtime, CollisionEvent& coll) const override;
    int GetType() const override { return eGate; }

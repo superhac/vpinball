@@ -40,8 +40,6 @@ using namespace Concurrency::diagnostic;
 extern marker_series series;
 #endif
 
-#define MAX_BALL_SHADOW 8
-
 ////////////////////////////////////////////////////////////////////////////////
 
 Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncMode, const StereoMode stereo3D)
@@ -117,7 +115,9 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
       renderWidth = wnd->GetPixelWidth();
       renderHeight = wnd->GetPixelHeight();
    }
-   const float AAfactor = Settings::GetPlayer_AAFactor_Property()->GetValid(m_table->GetSettings().GetPlayer_AAFactor());
+   float AAfactor = Settings::GetPlayer_AAFactor_Property()->GetValid(m_table->GetSettings().GetPlayer_AAFactor());
+   if (m_stereo3D == STEREO_VR && g_pplayer->m_vrDevice->IsFullSceneAAAppliedToSwapchain())
+      AAfactor = 1.f; // Already applied to the XR swapchain size, with the compositor performing the final resample
    view->SetRenderSize(renderWidth, renderHeight, wnd->GetPixelWidth(), wnd->GetPixelHeight(), AAfactor);
    const int renderWidthAA = (int)((float)renderWidth * AAfactor);
    const int renderHeightAA = (int)((float)renderHeight * AAfactor);
@@ -183,47 +183,10 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
    m_aoDitherSampler = std::make_shared<Sampler>(m_renderDevice, "AO Dither"s, /*m_renderDevice->OrFallback(*/ aoTex /*)*/, true);
    aoTex = nullptr;
 
-   Texture* tableEnv = m_table->GetImage(m_table->m_envImage);
-   std::shared_ptr<const BaseTexture> envTex = /*m_renderDevice->OrFallback(*/
-      tableEnv ? tableEnv->GetRawBitmap(false, 0)
-               : std::shared_ptr<BaseTexture>(BaseTexture::CreateFromFile(g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, "EnvMap.webp"))) /*)*/;
-#ifdef ENABLE_BGFX
-   // WebGPU can only filter 32 bit float textures with the optional 'float32-filterable' feature, so clamp
-   // extreme HDR environments to FP16 to keep envmap filtering working everywhere
-   if (bgfx::getRendererType() == bgfx::RendererType::Enum::WebGPU)
-   {
-      if (envTex->m_format == BaseTexture::RGB_FP32)
-         envTex = envTex->Convert(BaseTexture::RGB_FP16);
-      else if (envTex->m_format == BaseTexture::RGBA_FP32)
-         envTex = envTex->Convert(BaseTexture::RGBA_FP16);
-   }
-#endif
-   PLOGI << "Computing environment map mipmaps and irradiance"; // For profiling
-   const unsigned int irradianceHeight = max(1u, min(envTex->height(), 256u) / 8);
-   EnvmapPrecalcResult envPrecalc = EnvmapPrecalc(envTex, 2 * irradianceHeight, irradianceHeight);
-   if (!envPrecalc.glossyMips.empty())
-      m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envPrecalc.glossyMips);
-   else // Not readable on the CPU (not expected): GPU mipmaps (2x2 averages, so the glossy lookup is sharper than intended), no diffuse lighting
-   {
-      PLOGE << "Failed to compute the environment map mipmaps and irradiance";
-      m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envTex, false);
-      envPrecalc.irradiance = BaseTexture::Create(1, 1, BaseTexture::SRGBA);
-      if (envPrecalc.irradiance)
-         memset(envPrecalc.irradiance->data(), 0, 4);
-   }
-   m_envRadianceTexture = std::move(envPrecalc.irradiance);
-   envPrecalc.glossyMips.clear();
-   m_renderDevice->m_texMan.SetDirty(m_envRadianceTexture.get());
-   m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_diffuse_env, m_envRadianceTexture.get());
-   m_renderDevice->m_ballShader->SetTexture(ShaderUniform::tex_diffuse_env, m_envRadianceTexture.get());
-   envTex.reset();
-   PLOGI << "Environment map mipmaps and irradiance computed"; // For profiling
+   SetupEnvironmentMap();
 
-   const bool lowDetailBall = (m_table->GetDetailLevel() < 10);
-   std::shared_ptr<IndexBuffer> ballIndexBuffer
-      = std::make_shared<IndexBuffer>(m_renderDevice, lowDetailBall ? basicBallLoNumFaces : basicBallMidNumFaces, lowDetailBall ? basicBallLoIndices : basicBallMidIndices);
-   std::shared_ptr<VertexBuffer> ballVertexBuffer
-      = std::make_shared<VertexBuffer>(m_renderDevice, lowDetailBall ? basicBallLoNumVertices : basicBallMidNumVertices, (const float*)(lowDetailBall ? basicBallLo : basicBallMid));
+   std::shared_ptr<IndexBuffer> ballIndexBuffer = std::make_shared<IndexBuffer>(m_renderDevice, basicBallLoNumFaces, basicBallLoIndices);
+   std::shared_ptr<VertexBuffer> ballVertexBuffer = std::make_shared<VertexBuffer>(m_renderDevice, basicBallLoNumVertices, (const float*)basicBallLo);
    m_ballMeshBuffer = std::make_shared<MeshBuffer>("Ball"s, ballVertexBuffer, ballIndexBuffer, true);
 #ifdef DEBUG_BALL_SPIN
    {
@@ -285,6 +248,7 @@ void Renderer::ApplyTableSettings()
    Settings::SetTableOverride_ToneMapper_Default(m_table->GetToneMapper());
    m_toneMapper = GetValidToneMapper(m_table->GetSettings().GetTableOverride_ToneMapper());
    m_HDRforceDisableToneMapper = m_table->GetSettings().GetPlayer_HDRDisableToneMapper();
+   m_HDRHighlightMapping = m_table->GetSettings().GetPlayer_HDRHighlightMapping();
    Settings::SetTableOverride_Exposure_Default(m_table->GetExposure());
    m_exposure = m_table->GetSettings().GetTableOverride_Exposure();
    m_dynamicAO = m_table->GetSettings().GetPlayer_DynamicAO();
@@ -325,10 +289,7 @@ void Renderer::ApplyTableSettings()
    // Cache DMD renderer properties
    for (int profile = 0; profile < (int)std::size(m_dmdUseLegacyRenderer); profile++)
    {
-      m_dmdUseLegacyRenderer[profile] = m_table->GetSettings().GetDMD_ProfileLegacy(profile);
-#if !defined(ENABLE_BGFX)
-      m_dmdUseLegacyRenderer[profile] = false; // Only available for BGFX
-#endif
+      m_dmdUseLegacyRenderer[profile] = m_table->GetSettings().GetDMD_ProfileLegacy(profile); // Only used with BGFX, see IsLegacyDMDRenderer
       m_dmdDotColor[profile] = convertColor(m_table->GetSettings().GetDMD_ProfileDotTint(profile), m_table->GetSettings().GetDMD_ProfileDotBrightness(profile));
       m_dmdDotProperties[profile].x = m_table->GetSettings().GetDMD_ProfileDotSize(profile);
       m_dmdDotProperties[profile].y = m_table->GetSettings().GetDMD_ProfileDotSharpness(profile);
@@ -358,15 +319,58 @@ void Renderer::ApplyTableSettings()
    }
 }
 
+void Renderer::SetupEnvironmentMap()
+{
+   Texture* tableEnv = m_table->GetImage(m_table->m_envImage);
+   std::shared_ptr<const BaseTexture> envTex = /*m_renderDevice->OrFallback(*/
+      tableEnv ? tableEnv->GetRawBitmap(false, 0)
+               : std::shared_ptr<BaseTexture>(BaseTexture::CreateFromFile(g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, "EnvMap.webp"))) /*)*/;
+#ifdef ENABLE_BGFX
+   // WebGPU can only filter 32 bit float textures with the optional 'float32-filterable' feature, so clamp
+   // extreme HDR environments to FP16 to keep envmap filtering working everywhere
+   if (bgfx::getRendererType() == bgfx::RendererType::Enum::WebGPU)
+   {
+      if (envTex->m_format == BaseTexture::RGB_FP32)
+         envTex = envTex->Convert(BaseTexture::RGB_FP16);
+      else if (envTex->m_format == BaseTexture::RGBA_FP32)
+         envTex = envTex->Convert(BaseTexture::RGBA_FP16);
+   }
+#endif
+   PLOGI << "Computing environment map mipmaps and irradiance"; // For profiling
+   const unsigned int irradianceHeight = max(1u, min(envTex->height(), 256u) / 8);
+   EnvmapPrecalcResult envPrecalc = EnvmapPrecalc(envTex, 2 * irradianceHeight, irradianceHeight);
+   if (!envPrecalc.glossyMips.empty())
+      m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envPrecalc.glossyMips);
+   else // Not readable on the CPU (not expected): GPU mipmaps (2x2 averages, so the glossy lookup is sharper than intended), no diffuse lighting
+   {
+      PLOGE << "Failed to compute the environment map mipmaps and irradiance";
+      m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envTex, false);
+      envPrecalc.irradiance = BaseTexture::Create(1, 1, BaseTexture::SRGBA);
+      if (envPrecalc.irradiance)
+         memset(envPrecalc.irradiance->data(), 0, 4);
+   }
+   m_envRadianceTexture = std::move(envPrecalc.irradiance);
+   envPrecalc.glossyMips.clear();
+   m_renderDevice->m_texMan.SetDirty(m_envRadianceTexture.get());
+   m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_diffuse_env, m_envRadianceTexture.get());
+   m_renderDevice->m_ballShader->SetTexture(ShaderUniform::tex_diffuse_env, m_envRadianceTexture.get());
+   envTex.reset();
+   PLOGI << "Environment map mipmaps and irradiance computed"; // For profiling
+}
+
 void Renderer::SetTable(PinTable* const table)
 {
    assert(table != nullptr);
+   const Texture* const previousEnvImage = m_table->GetImage(m_table->m_envImage);
    m_table = table;
    m_sceneLighting.SetTable(table);
 
    // Drop renderable initialization requests targeting the previous table
    m_renderableToInit.clear();
    m_renderableToSetup.clear();
+
+   // The shader state (env sampler, table lighting, materials) is table dependent: force its re-evaluation
+   MarkShaderDirty();
 
    // Re-evaluate the cached table settings (they may have been edited during the previous session)
    ApplyTableSettings();
@@ -376,9 +380,39 @@ void Renderer::SetTable(PinTable* const table)
    for (RenderView* v : m_renderViews)
       v->ResetStaticPrepass();
 
-   // The environment map sampler and its precomputed radiance are kept: base tables and their
-   // live copies share the same table images (and therefore the same environment map). Rebinding
-   // them will be needed if table switching is extended to unrelated tables.
+   // Rebind the environment map when it differs between the 2 tables: base tables and their live copies share the same
+   // table images, so the swap keeps the computed map, while unrelated tables need the (costly) precomputation to be redone
+   if (m_table->GetImage(m_table->m_envImage) != previousEnvImage)
+      SetupEnvironmentMap();
+}
+
+RenderTarget* Renderer::EnableCaptureAncillaryOutput(VPXWindowId window, int width, int height)
+{
+   assert(VPXWindowId::VPXWINDOW_Backglass <= window && window <= VPXWindowId::VPXWINDOW_Topper);
+   static std::array<string, 3> hdrRTNames = { "BackglassBackBuffer"s, "ScoreViewBackBuffer"s, "TopperBackBuffer"s };
+   width = clamp(width, 1, 8192);
+   height = clamp(height, 1, 8192);
+   std::unique_ptr<RenderTarget>& captureRT = m_captureAncillaryRT[window];
+   if (captureRT == nullptr || captureRT->GetWidth() != width || captureRT->GetHeight() != height)
+      captureRT = std::make_unique<RenderTarget>(m_renderDevice, SurfaceType::RT_DEFAULT, hdrRTNames[window - VPXWindowId::VPXWINDOW_Backglass] + ".Capture"s, width, height,
+         colorFormat::RGBA8, false, 1, "Fatal Error: unable to create ancillary capture render target");
+   return captureRT.get();
+}
+
+RenderTarget* Renderer::EnableCapturePlayfieldOutput(int width, int height)
+{
+   if (width <= 0)
+      width = m_renderDevice->m_outputWnd[0]->GetPixelWidth();
+   if (height <= 0)
+      height = m_renderDevice->m_outputWnd[0]->GetPixelHeight();
+   width = clamp(width, 1, 8192);
+   height = clamp(height, 1, 8192);
+   if (m_capturePlayfieldRT == nullptr || m_capturePlayfieldRT->GetWidth() != width || m_capturePlayfieldRT->GetHeight() != height)
+      m_capturePlayfieldRT = std::make_unique<RenderTarget>(m_renderDevice, SurfaceType::RT_DEFAULT, "Playfield.Capture"s, width, height, colorFormat::RGBA8, false, 1,
+         "Fatal Error: unable to create playfield capture render target");
+   m_primaryView->SetOutputRenderTarget(m_capturePlayfieldRT.get());
+   m_primaryView->SetRenderLiveUI(false);
+   return m_capturePlayfieldRT.get();
 }
 
 Renderer::~Renderer()
@@ -391,7 +425,10 @@ Renderer::~Renderer()
    m_ballTrailMeshBuffer = nullptr;
    delete m_tonemapLUT;
    for (int window = 0; window <= VPXWindowId::VPXWINDOW_Topper; window++)
+   {
       m_ancillaryWndHdrRT[window] = nullptr;
+      m_ancillaryWndSdrRT[window] = nullptr;
+   }
    m_envRadianceTexture.reset();
    m_ballEnvSampler = nullptr;
    m_envSampler = nullptr;
@@ -403,6 +440,9 @@ Renderer::~Renderer()
    m_deadViews.clear();
    m_renderViews.clear();
    m_activeView = nullptr;
+   for (int window = 0; window <= VPXWindowId::VPXWINDOW_Topper; window++)
+      m_captureAncillaryRT[window] = nullptr;
+   m_capturePlayfieldRT = nullptr;
    delete m_renderDevice;
 }
 
@@ -418,13 +458,6 @@ Renderer::SceneLighting::SceneLighting(PinTable* const table)
 
 void Renderer::SceneLighting::Update()
 {
-#ifndef ENABLE_BGFX
-   if (g_app->m_bgles) // Overriden from command line
-   {
-      m_emissionScale = g_app->m_fgles;
-      return;
-   }
-#endif
    switch (m_mode)
    {
    case Mode::Table: m_emissionScale = m_table->m_globalEmissionScale; break;
@@ -928,7 +961,7 @@ void Renderer::UpdateStereoShaderState()
    }
 }
 
-// Loads a segment SDF atlas together with its pre-integrated coverage atlas '<name>-cov.png' (generated offline
+// Loads a segment SDF atlas together with its pre-integrated coverage atlas '<name>-cov.webp' (generated offline
 // alongside the SDF atlases by tools/alphaseg/extract-segs.py and expected to be in sync with them: the left
 // half holds the sharp segment coverage, the right half the squared SDF for glass light dispersion). Box filtered
 // mipmaps of the coverage atlas directly provide the emitted light integrated over each texel footprint, making
@@ -941,7 +974,7 @@ void Renderer::GetSegSDF(SegDisplayAtlas& atlas, const char* const name) const
    atlas.sdf.reset(Texture::CreateFromFile(path, false));
    if (atlas.sdf == nullptr)
       return;
-   atlas.cov.reset(Texture::CreateFromFile(path.parent_path() / (path.stem().string() + "-cov.png"), false));
+   atlas.cov.reset(Texture::CreateFromFile(path.parent_path() / (path.stem().string() + "-cov.webp"), false));
    if (atlas.cov != nullptr)
    {
       const std::shared_ptr<const BaseTexture> covTex = atlas.cov->GetRawBitmap(false, 0);
@@ -1038,43 +1071,43 @@ void Renderer::SetupSegmentRenderer(int profile, const bool isBackdrop, const ve
    case CTLPI_SEG_LAYOUT_7:
       segIndex = 0;
       GetSegSDF(m_segDisplay[family][0],
-         (family == SegmentFamily::Gottlieb)   ? "7seg-gts.png"
-            : (family == SegmentFamily::Bally) ? "7seg-bally.png"
-            : (family == SegmentFamily::Atari) ? "7seg-atari.png"
-                                               : "7seg-williams.png");
+         (family == SegmentFamily::Gottlieb)   ? "7seg-gts.webp"
+            : (family == SegmentFamily::Bally) ? "7seg-bally.webp"
+            : (family == SegmentFamily::Atari) ? "7seg-atari.webp"
+                                               : "7seg-williams.webp");
       break;
    case CTLPI_SEG_LAYOUT_7C:
       segIndex = 1;
-      GetSegSDF(m_segDisplay[family][1], (family == SegmentFamily::Bally) ? "7seg-c-bally.png" : (family == SegmentFamily::Atari) ? "7seg-c-atari.png" : "7seg-c-williams.png");
+      GetSegSDF(m_segDisplay[family][1], (family == SegmentFamily::Bally) ? "7seg-c-bally.webp" : (family == SegmentFamily::Atari) ? "7seg-c-atari.webp" : "7seg-c-williams.webp");
       break;
    // TODO I did not found any reference for a dot only 7 segments display, so we use the comma one which is likely wrong
    case CTLPI_SEG_LAYOUT_7D:
       segIndex = 2;
-      GetSegSDF(m_segDisplay[family][2], "7seg-c-williams.png");
+      GetSegSDF(m_segDisplay[family][2], "7seg-c-williams.webp");
       break;
    case CTLPI_SEG_LAYOUT_9:
       segIndex = 3;
-      GetSegSDF(m_segDisplay[family][3], "9seg-gts.png");
+      GetSegSDF(m_segDisplay[family][3], "9seg-gts.webp");
       break;
    case CTLPI_SEG_LAYOUT_9C:
       segIndex = 4;
-      GetSegSDF(m_segDisplay[family][4], "9seg-c-gts.png");
+      GetSegSDF(m_segDisplay[family][4], "9seg-c-gts.webp");
       break;
    case CTLPI_SEG_LAYOUT_14:
       segIndex = 5;
-      GetSegSDF(m_segDisplay[family][5], "14seg-williams.png");
+      GetSegSDF(m_segDisplay[family][5], "14seg-williams.webp");
       break;
    case CTLPI_SEG_LAYOUT_14D:
       segIndex = 6;
-      GetSegSDF(m_segDisplay[family][6], "14seg-d-williams.png");
+      GetSegSDF(m_segDisplay[family][6], "14seg-d-williams.webp");
       break;
    case CTLPI_SEG_LAYOUT_14DC:
       segIndex = 7;
-      GetSegSDF(m_segDisplay[family][7], (family == SegmentFamily::Gottlieb) ? "14seg-dc-gts.png" : "14seg-dc-williams.png");
+      GetSegSDF(m_segDisplay[family][7], (family == SegmentFamily::Gottlieb) ? "14seg-dc-gts.webp" : "14seg-dc-williams.webp");
       break;
    case CTLPI_SEG_LAYOUT_16:
       segIndex = 8;
-      GetSegSDF(m_segDisplay[family][8], "16seg.png");
+      GetSegSDF(m_segDisplay[family][8], "16seg.webp");
       break;
    }
    const SegDisplayAtlas& segAtlas = m_segDisplay[family][segIndex];
@@ -1239,7 +1272,7 @@ void Renderer::DrawSprite(
    m_renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
    m_renderDevice->DrawTexturedQuad(m_renderDevice->m_DMDShader, vertices);
    m_renderDevice->GetCurrentPass()->m_commands.back()->SetTransparent(true);
-   m_renderDevice->GetCurrentPass()->m_commands.back()->SetDepth(-10000.f);
+   m_renderDevice->GetCurrentPass()->m_commands.back()->SetDepth(-kOverlayDepthShift);
 }
 
 void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor, const vec4& edgeColor, bool withDepthMask)
@@ -1420,23 +1453,31 @@ void Renderer::RenderUIScene()
    // per view with the correct orientation (same render path as Render3DScene)
    const bool uiBeforeStero = m_stereo3Denabled && (m_renderDevice->m_stereoShader != nullptr) && (GetBackBufferTexture() != nullptr)
       && (m_stereo3D == STEREO_SBS || m_stereo3D == STEREO_TB || m_stereo3D == STEREO_INT || m_stereo3D == STEREO_FLIPPED_INT);
-   // For OpenXR, the LiveUI is rendered to a dedicated mono render target submitted as a view locked quad composition layer (see Render3DScene)
-   RenderTarget* xrUILayer = nullptr;
-#ifdef ENABLE_XR
-   if (m_stereo3Denabled && m_stereo3D == STEREO_VR)
-      xrUILayer = g_pplayer->m_vrDevice->GetUIRenderTarget();
-#endif
-   RenderTarget* const uiRT = xrUILayer != nullptr ? xrUILayer : uiBeforeStero ? GetBackBufferTexture() : backBuffer;
-   if (xrUILayer != nullptr)
-   {
-      // The projection layer below the UI quad has no scene content while loading, so clear it to black
-      m_renderDevice->SetRenderTarget("Loading"s, backBuffer, false, true);
-      m_renderDevice->Clear(clearType::TARGET, 0xFF000000);
-   }
+   RenderTarget* const uiRT = uiBeforeStero ? GetBackBufferTexture() : backBuffer;
    m_renderDevice->SetRenderTarget("Loading"s, uiRT, false, true);
-   m_renderDevice->Clear(clearType::TARGET, xrUILayer != nullptr ? 0x00000000 : 0xFF000000); // The XR UI quad layer is alpha blended over the projection layer
-   g_pplayer->m_liveUI->RenderUI();
-   if (uiRT != backBuffer && xrUILayer == nullptr)
+   m_renderDevice->Clear(clearType::TARGET, 0xFF000000);
+#ifdef ENABLE_XR
+   // For OpenXR, the UI draw list is rasterized to an offscreen surface, then drawn inside the
+   // stereo projection as a world-space quad (same path as RenderView::Render)
+   if (m_stereo3Denabled && m_stereo3D == STEREO_VR)
+   {
+      VRDevice* const vrDevice = g_pplayer->m_vrDevice;
+      Vertex3Ds quad[4] = {}; // Degenerate (invisible) quad while the UI is not shown
+      const bool quadVisible = vrDevice->GetUIQuadScene(quad);
+      ModelViewProj quadMvp(m_renderDevice->m_nEyes);
+      const SceneLayout::SpaceTransform& space = g_pplayer->m_ptable->GetSceneLayout().GetSpaceTransform(VPX::SpaceReference::Playfield);
+      for (int eye = 0; eye < m_renderDevice->m_nEyes; eye++)
+      {
+         float projScale;
+         quadMvp.SetView(eye, SceneLayout::ComposeView(space, vrDevice->GetEyeView(eye), projScale));
+         quadMvp.SetProj(eye, Matrix3D::MatrixScale(projScale) * vrDevice->GetEyeProj(eye));
+      }
+      g_pplayer->m_liveUI->RenderUIVR(quad, quadMvp, quadVisible);
+   }
+   else
+#endif
+      g_pplayer->m_liveUI->RenderUI();
+   if (uiRT != backBuffer)
    {
       UpdateStereoShaderState();
       m_activeView->ApplyStereo(uiRT, backBuffer);
@@ -1547,6 +1588,9 @@ void Renderer::Render3DScene()
       m_renderDevice->SetRenderTarget("LiveUI"s, m_primaryView->GetOutput(), true, true);
       g_pplayer->m_liveUI->RenderUI();
    }
+
+   if (g_pplayer->m_playMode == Player::PlayMode::CaptureAttract && m_capturePlayfieldRT != nullptr)
+      RenderUIScene();
 
    if (g_pplayer->GetProfilingMode() == PF_ENABLED)
       m_gpu_profiler.Timestamp(GTS_PostProcess);
@@ -1822,6 +1866,14 @@ RenderTarget* Renderer::SetupAncillaryRenderTarget(
       outputY = 0;
    }
 #endif
+   else if (output.GetMode() == VPX::RenderOutput::OM_CAPTURE)
+   {
+      outputW = max(1, output.GetWidth());
+      outputH = max(1, output.GetHeight());
+      outputX = 0;
+      outputY = 0;
+      outputRT = EnableCaptureAncillaryOutput(window, outputW, outputH);
+   }
    else
    {
       return nullptr;
@@ -1867,6 +1919,8 @@ RenderTarget* Renderer::SetupAncillaryRenderTarget(
    // so dedicated windows compose directly in sRGB. Embedded windows on the other hand are composited
    // into the linear render buffer and converted by the shared postprocess chain, which is what keeps
    // them correct on an HDR10/BT.2100 backbuffer, where sRGB values would be read as PQ and blow out.
+   // Dedicated windows with a HDR backbuffer (experimental Player.HDRAncillaryWindows) also compose in sRGB, into an intermediate render
+   // target converted to their HDR colorspace afterwards (see RenderAncillaryWindow)
    // TODO we should allow plugins to decide if they want linear colorspace + tonemapping or simple sRGB composition
    isOutputLinear = output.GetMode() == VPX::RenderOutput::OM_EMBEDDED;
 
@@ -1880,6 +1934,15 @@ RenderTarget* Renderer::SetupAncillaryRenderTarget(
                new RenderTarget(rd, SurfaceType::RT_DEFAULT, hdrRTName, outputW, outputH, colorFormat::RGBA16F, false, 1, "Fatal Error: unable to create ancillary window back buffer"));
          rd->SetRenderTarget(renderPassName, m_ancillaryWndHdrRT[window].get(), false, true);
       }
+      else if (output.GetWindow()->IsWCGBackBuffer())
+      {
+         static std::array<string, 3> sdrRTNames = { "BackglassSDRBuffer"s, "ScoreViewSDRBuffer"s, "TopperSDRBuffer"s };
+         std::unique_ptr<RenderTarget>& sdrRT = m_ancillaryWndSdrRT[window];
+         if (sdrRT == nullptr || sdrRT->GetWidth() != outputW || sdrRT->GetHeight() != outputH) // Follows the backbuffer size (recreated when the window is resized)
+            sdrRT = std::make_unique<RenderTarget>(rd, SurfaceType::RT_DEFAULT, sdrRTNames[window - VPXWindowId::VPXWINDOW_Backglass], outputW, outputH, colorFormat::RGBA8, false, 1,
+               "Fatal Error: unable to create ancillary window SDR buffer");
+         rd->SetRenderTarget(renderPassName, sdrRT.get(), false, true);
+      }
       else
       {
          rd->SetRenderTarget(renderPassName, outputRT, false, true);
@@ -1888,6 +1951,10 @@ RenderTarget* Renderer::SetupAncillaryRenderTarget(
    else if (output.GetMode() == VPX::RenderOutput::OM_EMBEDDED)
    {
       rd->SetRenderTarget(renderPassName, outputRT, true, true);
+   }
+   else if (output.GetMode() == VPX::RenderOutput::OM_CAPTURE)
+   {
+      rd->SetRenderTarget(renderPassName, outputRT, false, true);
    }
    return rd->GetCurrentRenderTarget();
 }
@@ -1916,7 +1983,7 @@ void Renderer::DrawEmbeddedQuad(RenderTarget* outputRT, int x, int y, int w, int
    rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
    rd->DrawTexturedQuad(rd->m_DMDShader, vertices);
    rd->GetCurrentPass()->m_commands.back()->SetTransparent(true);
-   rd->GetCurrentPass()->m_commands.back()->SetDepth(-10000.f);
+   rd->GetCurrentPass()->m_commands.back()->SetDepth(-kOverlayDepthShift);
    rd->m_DMDShader->SetVector(ShaderUniform::vColor_Intensity, 1.f, 1.f, 1.f, 1.f);
 }
 
@@ -1929,7 +1996,7 @@ void Renderer::ClearEmbeddedAncillaryWindow(VPXWindowId window, const VPX::Rende
    // instead of showing an empty black area, except while a display is being adjusted
    // in the in game UI where all regions must be visible so the user can align them
    const bool adjustingDisplays = std::ranges::any_of(s_displaySettingsPages, [](const string& page) { return g_pplayer->m_liveUI->m_inGameUI.IsOpened(page); });
-   if (!m_ancillaryWndRendered[window] && !adjustingDisplays)
+   if (!m_ancillaryWndRendered[window].load(std::memory_order_relaxed) && !adjustingDisplays)
       return;
 
    bool isOutputLinear;
@@ -1941,6 +2008,8 @@ void Renderer::ClearEmbeddedAncillaryWindow(VPXWindowId window, const VPX::Rende
    RenderDevice* const rd = m_renderDevice;
    rd->ResetRenderState();
    rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+   // TODO Depth write without depth test only maps to BGFX_STATE_WRITE_Z, which D3D11 ignores (depth writes need DepthEnable), so the depth is
+   //      likely not cleared: enable ZENABLE with Z_ALWAYS instead (see also the SSR TODO in RenderView::Render)
    rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE); // Also clear depth to avoid AO artefacts
    DrawEmbeddedQuad(outputRT, m_outputX, m_outputY, m_outputW, m_outputH, 0.f, 0.f, 0.f);
 
@@ -2094,6 +2163,21 @@ void PrecompSplineTonemap(const float displayMaxLum, float out[6])
    out[5] = Qb;
 }
 
+// Precompute the parameters of the ITU-R BT.2390 EETF based mapping (see fs_pp_tonemap.sc) for the reported display peak luminance (in nits).
+// The scene maximum is assumed to be 1000 nits like for PrecompSplineTonemap, or the display peak if higher (no shoulder then).
+// Deliberate deviation from BT.2390: the shoulder end slope is the average shoulder slope instead of 0, and is continued above the assumed
+// scene maximum instead of clipping, leaving the clipping to the display as the reported peak may be wrong (checked monotonic numerically)
+void PrecompBT2390Tonemap(const float displayMaxLum, float out[4])
+{
+   const float srcMaxPQ = pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, max(1000.f, displayMaxLum));
+   const float maxL = min(pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, displayMaxLum) / srcMaxPQ, 1.f);
+   const float knee = maxL >= 1.f ? 1.f : clamp(1.5f * maxL - 0.5f, 0.f, 1.f); // BT.2390 knee start: KS = 1.5 * maxLum - 0.5
+   out[0] = knee;
+   out[1] = maxL;
+   out[2] = srcMaxPQ;
+   out[3] = knee < 1.f ? (maxL - knee) / (1.f - knee) : 1.f; // Shoulder end slope (BT.2390: 0)
+}
+
 // Precompute the allenwp tonemapping curve parameters for AgX on the CPU,
 // matching the shader code (see allenwpCurve in FBShader.fxh / fs_pp_tonemap.sc).
 // Derived from Godot's implementation (https://github.com/godotengine/godot/pull/106940)
@@ -2165,7 +2249,7 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
       RenderTarget* const backBuffer = wnd != nullptr ? wnd->GetBackBuffer() : nullptr;
       const double refreshRate = wnd != nullptr ? wnd->GetRefreshRate() : 0.;
       const int64_t frameInterval = refreshRate > 0. ? static_cast<int64_t>(1000000. / refreshRate) : 0; // Unknown display rate: no throttling
-      const int64_t now = static_cast<int64_t>(usec());
+      const int64_t now = static_cast<int64_t>(SDL_GetTicksNS() / 1000);
       int64_t& nextRenderTime = m_ancillaryWndNextRenderTime[window];
       if (!isAdjusted && !wasAdjusted && backBuffer != nullptr && backBuffer == m_ancillaryWndLastRT[window] && now + frameInterval / 2 < nextRenderTime)
          return;
@@ -2198,8 +2282,8 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
    }
 
    rd->ResetRenderState();
-   if (output.GetMode() == VPX::RenderOutput::OM_WINDOW)
-      rd->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
+   if (output.GetMode() == VPX::RenderOutput::OM_WINDOW || output.GetMode() == VPX::RenderOutput::OM_CAPTURE)
+      rd->Clear(outputRT->HasDepth() ? clearType::TARGET | clearType::ZBUFFER : clearType::TARGET, 0x00000000);
 
    bool rendered = false;
    // A quarter turn swaps what the renderers should lay out for, the projection then rotates it onto the output
@@ -2213,7 +2297,7 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
       if (rendered)
          break;
    }
-   m_ancillaryWndRendered[window] = rendered;
+   m_ancillaryWndRendered[window].store(rendered, std::memory_order_relaxed);
 
    // Area used by the content, turned like it onto the output (to fit the output to it)
    if (vec4 bounds = m_ancillaryRenderSetup.contentBounds; rendered && bounds.z > bounds.x && bounds.w > bounds.y)
@@ -2255,15 +2339,15 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
          // (thereby activated) before the playfield's own show & raise can be demoted by the window manager
          // (minimized or left behind it), a state that would otherwise never be repaired (issue #4202).
          // A minimized window is only restored shortly after that show: one minimized later by the user stays minimized
-         if (g_pplayer->m_playfieldWnd->IsVisible())
+         if (g_pplayer->m_playfieldWnd->IsVisible() && g_pplayer->m_playMode != Player::PlayMode::CaptureAttract)
          {
             constexpr uint32_t demotionRepairDelay = 3000; // [ms]
             if (!wnd->IsVisible())
             {
                wnd->Show();
-               m_ancillaryWndShowTime[window] = msec();
+               m_ancillaryWndShowTime[window] = SDL_GetTicks();
             }
-            else if (wnd->IsMinimized() && (msec() - m_ancillaryWndShowTime[window]) < demotionRepairDelay)
+            else if (wnd->IsMinimized() && (SDL_GetTicks() - m_ancillaryWndShowTime[window]) < demotionRepairDelay)
                wnd->Show();
          }
 
@@ -2272,7 +2356,7 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
             assert(false); // This is disabled for the time being
             static std::array<string, 3> tonemapPassNames = { "Backglass Tonemap"s, "ScoreView Tonemap"s, "Topper Tonemap"s };
             const string& tonemapPassName = tonemapPassNames[window - VPXWindowId::VPXWINDOW_Backglass];
-            const float jitter = (float)((msec() & 2047) / 1000.0);
+            const float jitter = (float)((SDL_GetTicks() & 2047) / 1000.0);
             rd->ResetRenderState();
             rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
             rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
@@ -2326,6 +2410,31 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
             rd->m_FBShader->SetVector(ShaderUniform::agx_params, agx_params[0], agx_params[1], agx_params[2], agx_params[3]);
             rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
          }
+#if defined(ENABLE_BGFX)
+         else if (outputRT == m_ancillaryWndSdrRT[window].get())
+         {
+            // HDR backbuffer (experimental Player.HDRAncillaryWindows): convert the sRGB composition to it, with white at the display SDR white
+            // level, like the LiveUI (see fs_imgui.sc)
+            static std::array<string, 3> encodePassNames = { "Backglass HDR Encoding"s, "ScoreView HDR Encoding"s, "Topper HDR Encoding"s };
+            RenderTarget* const backBuffer = wnd->GetBackBuffer();
+            const bool pq = wnd->GetBackBufferColorSpace() == VPX::BackBufferColorSpace::HDR10_PQ;
+            const float sdrWhite = wnd->GetSDRWhitePoint(); // In multiples of 80 nits
+            rd->ResetRenderState();
+            rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+            rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+            rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+            rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+            rd->SetRenderTarget(encodePassNames[window - VPXWindowId::VPXWINDOW_Backglass], backBuffer, false, true);
+            rd->AddRenderTargetDependency(outputRT, false);
+            rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, outputRT->GetColorSampler());
+            rd->m_FBShader->SetTechnique(ShaderTechnique::fb_output_encode);
+            rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / outputRT->GetWidth()), (float)(1.0 / outputRT->GetHeight()),
+               (float)(1.0 / backBuffer->GetWidth()), (float)(1.0 / backBuffer->GetHeight()));
+            // sRGB input, scaled to the SDR white level in output units (HDR10: 1.0 is 10000 nits, scRGB: 1.0 is 80 nits), see fs_pp_copy.sc
+            rd->m_FBShader->SetVector(ShaderUniform::exposure_wcg, pq ? sdrWhite * (80.f / 10000.f) : sdrWhite, 0.f, pq ? 1.f : 0.f, 0.f);
+            rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
+         }
+#endif
       }
    }
 

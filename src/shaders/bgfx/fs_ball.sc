@@ -88,12 +88,11 @@ vec3 DoBallLight(const vec3 pos, const vec3 N, const vec3 V, const vec3 diffuse,
       const vec3 H = normalize(L + V); // half vector
       const float NdotH = dot(N, H);
       const float LdotH = dot(L, H);
-      const float VdotH = dot(V, H);
-      if ((NdotH > 0.0) && (LdotH > 0.0) && (VdotH > 0.0))
+      if ((NdotH > 0.0) && (LdotH > 0.0) /*&& (VdotH > 0.0)*/) // as VdotH = LdotH
       {
          const float power = glossyPower / (1.0 + glossyPower * min(sqr(lightEmission[i].w) / sqrl_lightDir, 1.0) * (1.0/16.0));
          const float probe = probeStrength * smoothstep(0.0, 0.15, -dot(probeNormal, L)); // probe weight of main, for the reflected direction L
-         Out += (1.0 - probe) * FresnelSchlick(glossy, LdotH, edge) * (((power + 1.0) / (8.0*VdotH)) * pow(NdotH, power));
+         Out += (1.0 - probe) * FresnelSchlick(glossy, LdotH, edge) * (((power + 1.0) * 0.125) * pow(NdotH, power) * GlossyVisibility(NdotL, dot(N, V), power)); // VdotH was factored out here, as it cancels with the masking!
       }
    }
 
@@ -154,6 +153,43 @@ vec3 ballLightLoop(const vec3 pos, vec3 N, vec3 V, vec3 diffuse, vec3 glossy, co
    return color;
 }
 
+vec3 BallReflectionDerivative(const vec3 rayOriginObjDer, const vec3 rayDirObjDer, const vec3 rayOriginViewDer, const vec3 rayDirViewDer,
+    const vec3 rayDirObj, const vec3 rayOriginView, const vec3 rayDirView, const vec3 hitView,
+    const vec3 nObj, const vec3 nViewUnnormalized, const vec3 N, const vec3 V, const float tHit, const mat4 ballViewToObjMat)
+{
+    const float hitDen0 = dot(nObj, rayDirObj);
+    const float hitDen = min(hitDen0, -1e-6);
+    const float tDer = -dot(nObj, rayOriginObjDer + tHit * rayDirObjDer) / hitDen;
+    const vec3 hitObjDer = rayOriginObjDer + tDer * rayDirObj + tHit * rayDirObjDer;
+    const vec3 nUnnormalizedDer = mul(vec4(hitObjDer, 0.0), ballViewToObjMat).xyz;
+    const float invLenN = inversesqrt(dot(nViewUnnormalized, nViewUnnormalized));
+    const vec3 nDer = (nUnnormalizedDer - N * dot(nUnnormalizedDer, N)) * invLenN;
+    const vec3 hitViewDer = rayOriginViewDer + tDer * rayDirView + tHit * rayDirViewDer;
+    const vec3 vDirDer = -hitViewDer;
+    const float invLenV = inversesqrt(dot(hitView, hitView));
+    const vec3 vDer = (vDirDer - V * dot(vDirDer, V)) * invLenV;
+    const float vDotN = dot(V, N);
+    const float vDotNDer = dot(vDer, N) + dot(V, nDer);
+    return vDer - 2.0 * (vDotNDer * N + vDotN * nDer);
+}
+
+vec2 EquirectangularUvDerivative(const vec3 ray, const vec3 rayDer)
+{
+    const float invLen2 = 1.0 / max(dot(ray.xy, ray.xy), 1e-6);
+    const float lonDer = (ray.x * rayDer.y - ray.y * rayDer.x) * invLen2;
+    const float z = clamp(ray.z, -1.0, 1.0);
+    const float latDer = -rayDer.z * inversesqrt(max(1.0 - z * z, 1e-6));
+    return vec2(lonDer * (0.5 / PI), latDer * (1.0 / PI));
+}
+
+vec2 SphericalUvDerivative(const vec3 ray, const vec3 rayDer)
+{
+    const float z1 = max(1.0 - ray.z, 1e-6);
+    const float m = 0.3535533905932737622 * inversesqrt(z1);
+    const float mDer = 0.5 * m * rayDer.z / z1;
+    return vec2(-(mDer * ray.x + m * rayDer.x), -(mDer * ray.y + m * rayDer.y));
+}
+
 void main()
 {
     // Analytic raycast of the unit sphere, in its own space (so the anti stretch ellipsoid comes for free): exact silhouette, surface point and normal
@@ -168,9 +204,17 @@ void main()
     const float discr = 1.0 - dot(h, h);
     // Analytic silhouette antialiasing: fade out the coverage over ~1 pixel around the outline (discr is 0 there)
     const float coverage = saturate(discr / max(fwidth(discr), 1e-7) + 0.5);
+    const vec3 rayOriginObjDx = dFdx(v_rayOriginObj);
+    const vec3 rayOriginObjDy = dFdy(v_rayOriginObj);
+    const vec3 rayDirObjDx = dFdx(v_rayDirObj);
+    const vec3 rayDirObjDy = dFdy(v_rayDirObj);
+    const vec3 rayOriginViewDx = dFdx(v_rayOriginView);
+    const vec3 rayOriginViewDy = dFdy(v_rayOriginView);
+    const vec3 rayDirViewDx = dFdx(v_rayDirView);
+    const vec3 rayDirViewDy = dFdy(v_rayDirView);
     // Evaluated before the discards (for a ray missing the sphere, at its closest point): the decal gradients need every
     // pixel of each 2x2 quad
-    const float t_dir = -b - sqrt(max(discr, 0.0)); // along the normalized direction
+    const float t_dir = -b - (discr > 0.0 ? sqrt(discr) : 0.0); // along the normalized direction
     const vec3 n_obj = normalize(o_o + t_dir * dir); // hit point on the unit sphere = exact normal
     const float t_hit = t_dir * invLenD; // ray parameter, shared with view space
 
@@ -207,27 +251,35 @@ void main()
     #endif
 
     // Normals transform by the transpose of the inverse transform (normalized as it is not orthonormal with anti stretch)
-    const vec3 N = normalize(mul(vec4(n_obj, 0.0), mBallViewToObj).xyz);
+    const vec3 nViewUnnormalized = mul(vec4(n_obj, 0.0), mBallViewToObj).xyz;
+    const vec3 N = normalize(nViewUnnormalized);
     const vec3 V = normalize(/*camera=0,0,0,1*/-hit_view);
     const vec3 R = reflect(V, N);
+    const vec3 reflectionDx = BallReflectionDerivative(rayOriginObjDx, rayDirObjDx, rayOriginViewDx, rayDirViewDx,
+        d_o, v_rayOriginView, v_rayDirView, hit_view, n_obj, nViewUnnormalized, N, V, t_hit, mBallViewToObj);
+    const vec3 reflectionDy = BallReflectionDerivative(rayOriginObjDy, rayDirObjDy, rayOriginViewDy, rayDirViewDy,
+        d_o, v_rayOriginView, v_rayDirView, hit_view, n_obj, nViewUnnormalized, N, V, t_hit, mBallViewToObj);
 
     vec3 ballImageColor;
-    const float edge = dot(V, R);
-    // edge falloff to reduce aliasing on edges (picks smaller mipmap -> more blur)
-    const float lod = (edge > 0.6) ? edge*(6.0*1.0/0.4)-(6.0*0.6/0.4) : 0.0;
     #ifdef EQUIRECTANGULAR
         // Equirectangular Map Reflections
         // trafo back to world for lookup into world space envmap
         // mView is always an orthonormal matrix, so no need to normalize after transform
         const vec3 rv = /*normalize*/(mul(vec4(-R,0.0), mView).xyz);
+        const vec3 rvDx = mul(vec4(-reflectionDx, 0.0), mView).xyz;
+        const vec3 rvDy = mul(vec4(-reflectionDy, 0.0), mView).xyz;
         const vec2 uv = ray_to_equirectangular_uv(rv);
-        ballImageColor = texture2DLod(tex_ball_color, uv, lod).rgb;
+        const vec2 envDx = EquirectangularUvDerivative(rv, rvDx);
+        const vec2 envDy = EquirectangularUvDerivative(rv, rvDy);
+        ballImageColor = texture2DGrad(tex_ball_color, uv, envDx, envDy).rgb;
     #else
         // Spherical Map Reflections
         // calculate the intermediate value for the final texture coords. found here http://www.ozone3d.net/tutorials/glsl_texturing_p04.php
         const float m = (1.0 - R.z > 0.) ? 0.3535533905932737622 * inversesqrt(1.0 - R.z) : 0.; // 0.353...=0.5/sqrt(2)
         const vec2 uv = vec2(0.5 - m * R.x, 0.5 - m * R.y);
-        ballImageColor = texture2DLod(tex_ball_color, uv, lod).rgb;
+        const vec2 envDx = SphericalUvDerivative(R, reflectionDx);
+        const vec2 envDy = SphericalUvDerivative(R, reflectionDy);
+        ballImageColor = texture2DGrad(tex_ball_color, uv, envDx, envDy).rgb;
     #endif
 
     const vec4 decalColorT = texture2DGrad(tex_ball_decal, decalUV, decalDx, decalDy);
@@ -276,11 +328,18 @@ void main()
     #else
         const vec2 uvp = vec2(0.5, 0.5) + vec2(proj.x, -proj.y) * (0.5 / proj.w);
     #endif
-    const vec3 playfieldColor = 0.25 * (
-          texStereo(tex_ball_playfield, uvp + vec2(w_h_disableLighting.x, 0.)).rgb
-        + texStereo(tex_ball_playfield, uvp - vec2(w_h_disableLighting.x, 0.)).rgb
-        + texStereo(tex_ball_playfield, uvp + vec2(0., w_h_disableLighting.y)).rgb
-        + texStereo(tex_ball_playfield, uvp - vec2(0., w_h_disableLighting.y)).rgb
+    const vec2 probeDx = dFdx(uvp) * 0.5;
+    const vec2 probeDy = dFdy(uvp) * 0.5;
+    const vec3 playfieldColor = 0.0625 * (
+          texStereo(tex_ball_playfield, uvp - probeDx - probeDy).rgb
+        + texStereo(tex_ball_playfield, uvp + probeDx - probeDy).rgb
+        + texStereo(tex_ball_playfield, uvp - probeDx + probeDy).rgb
+        + texStereo(tex_ball_playfield, uvp + probeDx + probeDy).rgb
+        + 2.0 * texStereo(tex_ball_playfield, uvp - probeDy).rgb
+        + 2.0 * texStereo(tex_ball_playfield, uvp + probeDx).rgb
+        + 2.0 * texStereo(tex_ball_playfield, uvp + probeDy).rgb
+        + 2.0 * texStereo(tex_ball_playfield, uvp - probeDx).rgb
+        + 4.0 * texStereo(tex_ball_playfield, uvp).rgb
     ); // a bit of supersampling, not strictly needed, but a bit better and not that costly
 
     // we don't clamp sampling outside the playfield (costly and no real visual impact)

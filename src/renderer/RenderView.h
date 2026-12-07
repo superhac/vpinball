@@ -17,6 +17,7 @@ class Vertex3D_TexelOnly;
 namespace VPX
 {
 class Window;
+enum class BackBufferColorSpace; // See Window.h
 }
 
 // A RenderView is one rendering of the scene toward a target: the desktop player window, the VR headset,
@@ -42,7 +43,18 @@ public:
 
    // Output: a window backbuffer, possibly shared with other views, each view drawing to its own
    // normalized sub area of it (e.g. multiple editor views inside a single window's backbuffer)
-   void SetOutputWindow(VPX::Window* wnd) { m_outputWnd = wnd; } // Must be set before the first Render (the target chain is created lazily from it)
+   void SetOutputWindow(VPX::Window* wnd)
+   {
+      m_outputWnd = wnd;
+      m_outputTarget = nullptr;
+      InvalidateLayout();
+   } // Must be set before the first Render (the target chain is created lazily from it)
+   void SetOutputRenderTarget(RenderTarget* target)
+   {
+      m_outputWnd = nullptr;
+      m_outputTarget = target;
+      InvalidateLayout();
+   } // Offscreen output owned by the caller, also set before the first Render
    void SetOutputArea(const vec4& area)
    {
       if (!(m_outputArea == area))
@@ -81,7 +93,7 @@ public:
    bool IsRenderingScene() const { return m_renderScene; } // False: nothing is recorded for the view, except that the primary view still
    // clears the output and ticks the game logic while the editor areas own the frame, see RenderView::Render
    void SetRenderOverlay3D(const bool render) { m_renderOverlay3D = render; } // Record LiveUI's 3D overlays (editor gizmos, selection,...)
-   void SetRenderLiveUI(const bool render) { m_renderLiveUI = render; } // Record a LiveUI pass into this view's output (or the XR UI layer for the VR view)
+   void SetRenderLiveUI(const bool render) { m_renderLiveUI = render; } // Record a LiveUI pass into this view's output (or the VR UI surface for the VR view)
    bool RendersLiveUI() const { return m_renderLiveUI; }
    void SetRunGameLogic(const bool run) { m_runGameLogic = run; } // Call Player::UpdateGameLogic mid-record to keep latency low
    void SetApplyPostFX(const bool apply) { m_applyPostFX = apply; } // Run the post process tail (AA / sharpen / upscale / stereo) after tonemapping
@@ -166,6 +178,7 @@ public:
    RenderTarget* GetPostProcessRenderTarget2();
    RenderTarget* GetPostProcessRenderTarget3(); // Third post process buffer (SMAA): the previous back buffer when it has the post process size
    RenderTarget* GetPostProcessRenderTarget(RenderTarget* renderedRT);
+   const RenderTarget* GetAllocatedPostProcessRenderTarget1() const { return m_pPostProcessRenderTarget1; } // nullptr until post processing uses it (and after a resize)
 
    RenderTarget* GetReflectionBufferTexture();
 
@@ -213,6 +226,7 @@ private:
    // Postprocess passes
    void UpdateAmbientOcclusion(RenderTarget* renderedRT, unsigned int jitterIndex);
    void UpdateBloom(RenderTarget* renderedRT);
+   VPX::BackBufferColorSpace GetOutputColorSpace() const; // Colorspace of the output window backbuffer (desktop window for the VR mirror), sRGB for an offscreen output or the VR headset
    void SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonemapRT, bool isFullTonemap);
    RenderTarget* ApplyTonemapping(RenderTarget* renderedRT, RenderTarget* tonemapRT);
    RenderTarget* ApplyAdditiveScreenSpaceReflection(RenderTarget* renderedRT);
@@ -220,12 +234,16 @@ private:
    RenderTarget* ApplyPostProcessedAntialiasing(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);
    RenderTarget* ApplySharpening(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);
    RenderTarget* ApplyUpscaling(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);
+   RenderTarget* ApplyOutputEncoding(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);
+   // scRGB output with a postprocess tail: the tonemapping outputs HDR10 to the postprocess render targets, converted to scRGB by ApplyOutputEncoding
+   bool m_tonemapToPQ = false;
 
    Renderer* const m_renderer;
    const Kind m_kind;
 
    // Output
    VPX::Window* m_outputWnd = nullptr;
+   RenderTarget* m_outputTarget = nullptr; // Offscreen output when set (non owning), taking precedence over the output window
    vec4 m_outputArea = vec4(0.f, 0.f, 1.f, 1.f); // Normalized [left, top, right, bottom] area of the output this view draws to
    bool m_deferResize = false; // Keep the current render targets when the output area resizes (e.g. splitter drag): the render is stretched to the new area until the resize is applied
    int m_renderWidth = 0, m_renderHeight = 0; // Render size without supersampling (AAFactor) applied

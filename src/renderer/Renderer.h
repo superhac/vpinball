@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "gpuprofiler.h"
 #include "math/matrix.h"
 #include "math/ModelViewProj.h"
@@ -194,9 +196,14 @@ public:
    int GetAncillaryContentRotation(VPXWindowId window, const VPX::RenderOutput& output) const;
    // Playfield view rotation in the window hosting embedded outputs, to the nearest quarter turn, in clockwise degrees
    int GetEmbeddedOutputRotation() const;
+   bool IsAncillaryWindowRendered(VPXWindowId window) const { return m_ancillaryWndRendered[window].load(std::memory_order_relaxed); } // Also read by the attract capture, from the game thread
    // Area drawn by the window's renderer on the last frame, normalized to the output (left, top, right, bottom), empty (right <= left) if none
    const vec4& GetAncillaryContentBounds(VPXWindowId window) const { return m_ancillaryContentBounds[window]; }
    void ResetAncillaryContentBounds(VPXWindowId window) { m_ancillaryContentBounds[window] = vec4(0.f, 0.f, 0.f, 0.f); }
+   RenderTarget* GetCaptureAncillaryTarget(VPXWindowId window) const { return m_captureAncillaryRT[window].get(); }
+   RenderTarget* EnableCaptureAncillaryOutput(VPXWindowId window, int width, int height);
+   RenderTarget* EnableCapturePlayfieldOutput(int width, int height);
+   RenderTarget* GetCapturePlayfieldTarget() const { return m_capturePlayfieldRT.get(); }
 
    // 'unmirror' flips the display content back in mirror mode so that it stays readable. Only for displays that are scene objects of their
    // own (e.g. flashers): ancillary renderer content is flipped as a whole (see Flasher::Render) and backdrop displays are not mirrored
@@ -382,6 +389,7 @@ public:
 
    ToneMapper m_toneMapper = TM_AGX;
    bool m_HDRforceDisableToneMapper = true;
+   int m_HDRHighlightMapping = 0; // Player.HDRHighlightMapping, used when m_HDRforceDisableToneMapper: 0 = legacy spline, 1/2 = BT.2390 based mapping per R'G'B' component/hue preserving on max(R,G,B)
    float m_exposure = 1.f;
 
    CGpuProfiler m_gpu_profiler;
@@ -444,10 +452,13 @@ private:
    void DrawEmbeddedQuad(RenderTarget* outputRT, int x, int y, int w, int h, float r, float g, float b);
    void RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput& output, RenderTarget* embedRT, const vector<AncillaryRendererDef>& ancillaryWndRenderers);
    std::unique_ptr<RenderTarget> m_ancillaryWndHdrRT[VPXWindowId::VPXWINDOW_Topper + 1];
-   bool m_ancillaryWndRendered[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Whether a renderer claimed the window on the last frame
+   std::unique_ptr<RenderTarget> m_ancillaryWndSdrRT[VPXWindowId::VPXWINDOW_Topper + 1]; // sRGB composition of OM_WINDOW outputs with a HDR backbuffer, converted to it afterwards
+   std::unique_ptr<RenderTarget> m_captureAncillaryRT[VPXWindowId::VPXWINDOW_Topper + 1]; // OM_CAPTURE targets, owned for the whole capture session
+   std::unique_ptr<RenderTarget> m_capturePlayfieldRT; // Offscreen playfield output for media captures
+   std::atomic<bool> m_ancillaryWndRendered[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Whether a renderer claimed the window on the last frame
    bool m_ancillaryWndAdjusted[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Whether the window's display settings page was open on the last frame
-   uint32_t m_ancillaryWndShowTime[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // msec() of the last lazy show (a demotion is only repaired shortly after it)
-   int64_t m_ancillaryWndNextRenderTime[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // usec() deadline of the next OM_WINDOW render pass (per display refresh rate throttling)
+   uint64_t m_ancillaryWndShowTime[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // SDL_GetTicks() of the last lazy show (a demotion is only repaired shortly after it)
+   int64_t m_ancillaryWndNextRenderTime[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Deadline (us, SDL_GetTicksNS time base) of the next OM_WINDOW render pass (per display refresh rate throttling)
    RenderTarget* m_ancillaryWndLastRT[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Backbuffer of the last OM_WINDOW render pass; a change (swapchain recreation) forces a render
    int m_ancillaryWndRotation[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // Live rotation of the window content, in clockwise degrees
    vec4 m_ancillaryContentBounds[VPXWindowId::VPXWINDOW_Topper + 1] = {}; // See GetAncillaryContentBounds
@@ -498,6 +509,7 @@ public:
    void SetVisualNudgeStrength(float strength) { m_visualNudgeStrength = strength; }
 
 private:
+   void SetupEnvironmentMap(); // (Re)compute the environment map sampler and radiance of the table (called from ctor and SetTable)
    void ApplyTableSettings(); // (Re)load the cached table settings (called from ctor and SetTable)
 
    float m_visualNudgeStrength; // whether to shake the table/screen during nudges and how much
@@ -537,4 +549,5 @@ public:
 
 // Tonemapping parameter helpers shared by the scene tonemapper (RenderView) and the ancillary window HDR output path (Renderer)
 void PrecompSplineTonemap(const float displayMaxLum, float out[6]);
+void PrecompBT2390Tonemap(const float displayMaxLum, float out[4]);
 void PrecompAgXTonemap(float out[4]);

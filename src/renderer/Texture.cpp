@@ -9,6 +9,7 @@
 #include "math/math.h"
 #include "renderer/Renderer.h"
 #include "renderer/TextureCompressor.h"
+#include "renderer/TextureManager.h"
 #include "utils/BiffReader.h"
 #include "utils/lzwreader.h"
 
@@ -72,6 +73,7 @@ BaseTexture::BaseTexture(const unsigned int w, const unsigned int h, const Forma
 
 BaseTexture::~BaseTexture()
 {
+   TextureManager::OnTextureDestroyed(m_liveHash);
    SDL_aligned_free(m_data);
 }
 
@@ -530,10 +532,13 @@ bool BaseTexture::Save(const std::filesystem::path& filepath) const
       if (bitmap)
       {
          uint8_t* const __restrict bits = (uint8_t*)FreeImage_GetBits(bitmap);
-         if (m_format == SRGB)
-            copy_bgr_rgb(bits, m_data, m_width * m_height);
-         else
-            copy_bgra_rgba<false>((unsigned int*)bits, (const unsigned int*)m_data, m_width * m_height);
+         const unsigned int dstPitch = FreeImage_GetPitch(bitmap);
+         const unsigned int srcPitch = pitch();
+         for (unsigned int y = 0; y < m_height; y++)
+            if (m_format == SRGB)
+               copy_bgr_rgb(bits + y * dstPitch, static_cast<const uint8_t*>(m_data) + y * srcPitch, m_width);
+            else
+               copy_bgra_rgba<false>((unsigned int*)(bits + y * dstPitch), (const unsigned int*)(static_cast<const uint8_t*>(m_data) + y * srcPitch), m_width);
          FreeImage_FlipVertical(bitmap);
          #ifdef _WIN32
          const auto save = [&](FREE_IMAGE_FORMAT fif, int flags) { return FreeImage_SaveU(fif, bitmap, filepath.c_str(), flags); }; // Wide path
@@ -905,19 +910,17 @@ void BaseTexture::UpdateOpaque() const
    if (m_format == RGBA || m_format == SRGBA)
    {
       // RGBA_FP16/RGBA_FP32 could be transparent but for the time being, the alpha channel is always opaque, only added for driver's texture format support
-      const uint8_t* const __restrict pdst = m_data;
-      constexpr unsigned int stride = 4;
-      for (unsigned int y = 0; y < m_height && opaque; ++y)
+      // Opaque if all alpha bytes are 255: branchless AND reduction by blocks (auto-vectorized), with an early exit per block
+      const uint32_t* const __restrict pixels = reinterpret_cast<const uint32_t*>(m_data);
+      const size_t nPixels = static_cast<size_t>(m_width) * m_height;
+      constexpr size_t blockSize = 1024;
+      for (size_t o = 0; o < nPixels && opaque; o += blockSize)
       {
-         const size_t offs = (size_t)(m_height - y - 1) * (m_width * stride);
-         for (size_t o = offs; o < m_width * stride + offs; o += stride)
-         {
-            if (pdst[o + 3] != 255)
-            {
-               opaque = false;
-               break;
-            }
-         }
+         const size_t e = min(o + blockSize, nPixels);
+         uint32_t acc = 0xFFFFFFFFu;
+         for (size_t i = o; i < e; ++i)
+            acc &= pixels[i];
+         opaque = (acc & 0xFF000000u) == 0xFF000000u;
       }
    }
    m_isOpaque = opaque;
@@ -1107,6 +1110,7 @@ Texture* Texture::CreateFromFile(const std::filesystem::path& filename, const bo
 
 Texture::~Texture()
 {
+   TextureManager::OnTextureDestroyed(m_liveHash);
    delete m_ppb;
 }
 

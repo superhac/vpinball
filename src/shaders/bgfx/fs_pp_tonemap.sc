@@ -16,10 +16,6 @@ $input v_eye
 // . for parallax stereo, w_h_height.z keeps source texture height, w_h_height.w keeps the 3D offset
 uniform vec4 w_h_height;
 
-uniform vec4 do_color_grade; // converted to vec4 for BGFX
-uniform vec4 do_dither; // converted to vec4 for BGFX
-uniform vec4 do_bloom; // converted to vec4 for BGFX
-
 uniform vec4 bloom_dither_colorgrade;
 #define do_bloom       (bloom_dither_colorgrade.x == 1.)
 #define do_dither      (bloom_dither_colorgrade.y == 1.)
@@ -28,22 +24,57 @@ uniform vec4 bloom_dither_colorgrade;
 uniform vec4 exposure_wcg;
 #define exposure                    (exposure_wcg.x)
 #define sceneLum_x_invDisplayMaxLum (exposure_wcg.y)
-#define displayMaxLum               (exposure_wcg.z)
-#define isHDR2020                   (exposure_wcg.w == 1.)
+#define displayMaxLum               (exposure_wcg.z) // Display max luminance in output units: 1.0 is 10000 nits for HDR10 (PQ), 80 nits for scRGB
+#define isHDR2020                   (exposure_wcg.w == 1. || exposure_wcg.w == 3.) // HDR output: HDR10/BT.2100 (PQ) or scRGB
 #define isLinearFrameBuffer         (exposure_wcg.w == 2.)
+#define isScRGB                     (exposure_wcg.w == 3.) // scRGB output: linear Rec.709, 1.0 is 80 nits, values above are HDR highlights
 
 // allenwp AgX tonemapping curve parameters, computed on the CPU: x = contrast, y = toe_a, z = slope, w = w
 uniform vec4 agx_params;
 
-// HDR->HDR spline based remapping
+// HDR->HDR highlight mapping (WCG technique), selected by Player.HDRHighlightMapping
 uniform vec4 spline1;
 uniform vec4 spline2;
+#define isBT2390Mapping             (spline2.z >= 1.) // 0 = legacy spline, 1 = BT.2390 based mapping per R'G'B' component, 2 = BT.2390 based mapping on max(R,G,B), hue preserving
+#define isBT2390HuePreserving       (spline2.z == 2.)
+// Legacy spline (videolan based), parameters from PrecompSplineTonemap
 #define spline_src_pivot            (spline1.x)
 #define spline_dst_pivot            (spline1.y)
 #define spline_slope                (spline1.z)
 #define spline_pa                   (spline1.w)
 #define spline_qa                   (spline2.x)
 #define spline_qb                   (spline2.y)
+// ITU-R BT.2390 EETF based mapping (deliberately without clipping, see below), parameters from PrecompBT2390Tonemap
+#define eetf_knee                   (spline1.x) // Knee start, PQ normalized to the assumed scene maximum (1.0: no shoulder)
+#define eetf_maxL                   (spline1.y) // Reported display peak, PQ normalized to the assumed scene maximum
+#define eetf_srcMaxPQ               (spline1.z) // Assumed scene maximum, PQ encoded
+#define eetf_endSlope               (spline1.w) // Shoulder slope at the assumed scene maximum, continued above it (PQ normalized domain)
+#define eetf_peakNits               (spline2.w) // Reported display peak in nits
+
+// Based on the ITU-R BT.2390 EETF: 1:1 up to its knee, then a Hermite shoulder reaching the reported display peak at the assumed scene
+// maximum. Deliberate deviation from BT.2390: the shoulder ends with a non-zero slope (instead of flattening) and continues with it above
+// the assumed scene maximum, instead of clipping. The reported peak may be wrong (EDID values, brightness limiting), so VPX does not clip,
+// the display does (like the legacy spline): highlights still use the range of a display brighter than reported.
+// v and the result are relative to the reported display peak (1.0 is eetf_peakNits). Values up to the knee (and negative ones) are returned unchanged
+float BT2390Map(const float v)
+{
+   const float e1 = PQEncode(v * eetf_peakNits * (1. / 10000.)) / eetf_srcMaxPQ;
+   if (e1 <= eetf_knee)
+      return v;
+   float e2;
+   if (e1 > 1.)
+      e2 = eetf_maxL + (e1 - 1.) * eetf_endSlope; // Above the assumed scene maximum: continue with the shoulder end slope (BT.2390 clips)
+   else
+   {
+      const float t = (e1 - eetf_knee) / (1. - eetf_knee);
+      const float t2 = t * t;
+      const float t3 = t2 * t;
+      // BT.2390 Hermite shoulder, with an end tangent of eetf_endSlope (0 in BT.2390)
+      e2 = (2. * t3 - 3. * t2 + 1.) * eetf_knee + (t3 - 2. * t2 + t) * (1. - eetf_knee) + (-2. * t3 + 3. * t2) * eetf_maxL
+         + (t3 - t2) * (1. - eetf_knee) * eetf_endSlope;
+   }
+   return PQDecode(e2 * eetf_srcMaxPQ) * (10000. / eetf_peakNits);
+}
 
 // Define which tonemapper outputs are in linear sRGB and which are in gamma compressed sRGB
 #if defined(FILMIC) || defined(AGX)
@@ -433,13 +464,93 @@ vec3 FBColorGrade(vec3 color)
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+// Scale aware framebuffer resampling
+
+#ifndef NOFILTER
+
+// Catmull-Rom (Keys bicubic, a = -0.5) weights of the 4 texels around a sample along one axis, f being the sample position
+// from the center of the texel on its left (in [0,1)) and ratio (>= 1) the kernel stretch. Distances stay within 2 kernel
+// units (no clamp needed). Renormalized, as the 4 taps truncate the stretched kernel when downsampling.
+vec4 bicubicWeights(const float f, const float ratio)
+{
+   const vec4 x = vec4(1. + f, f, 1. - f, 2. - f) / ratio;
+   const vec4 x2 = x * x;
+   const vec4 x3 = x2 * x;
+   const vec4 inner = 1.5 * x3 - 2.5 * x2 + 1.;
+   const vec4 outer = -0.5 * x3 + 2.5 * x2 - 4. * x + 2.;
+   const vec4 w = mix(inner, outer, step(vec4(1., 1., 1., 1.), x));
+   return w / dot(w, vec4(1., 1., 1., 1.));
+}
+
+// Reconstruct the framebuffer at uv, applying a scale aware bicubic filter when downsampling.
+// A single bilinear sample only reads a 2x2 texel neighborhood, whatever the downscale ratio is:
+// at non integer ratios, source texels are skipped or unevenly weighted, leading to moire/aliasing
+// (it is only correct at exactly half resolution, where it degenerates to a 2x2 box filter). Here,
+// the kernel footprint is scaled by the downscale ratio, attenuating source frequencies before
+// decimation. The 4 consecutive texels around the sample center are weighted per axis: this exactly
+// covers the kernel support at ratio 1, and truncates its outer part when downsampling (ratio up to 2).
+// The bilinear sampler reads 2 adjacent texels with same sign weights in a single fetch placed by their
+// weight ratio. The 2 center texels always weigh positive: 3 fetches per axis (9) at any ratio. From a
+// ratio of 2 (200% supersampling) the outer weights are positive too: 2 fetches per axis (4).
+#ifdef STEREO
+vec3 fbResampleBicubic(vec2 uv, const float v_eye)
+#else
+vec3 fbResampleBicubic(vec2 uv)
+#endif
+{
+   const vec2 texelSize = w_h_height.xy;
+   const vec2 p = uv / texelSize - 0.5; // source position in texel space (texel centers at integers)
+   // Downscale ratio in source texels per output pixel, from the screen space footprint of the UV mapping
+   const vec2 rawRatio = vec2(abs(dFdx(p.x)), abs(dFdy(p.y)));
+   BRANCH if (max(rawRatio.x, rawRatio.y) <= 1.0001)
+      return texStereoNoLod(tex_fb, uv).rgb; // Not downsampling: keep the plain bilinear sample
+   const vec2 ratio = max(rawRatio, vec2(1., 1.));
+   const vec2 base = floor(p);
+   const vec4 wx = bicubicWeights(p.x - base.x, ratio.x);
+   const vec4 wy = bicubicWeights(p.y - base.y, ratio.y);
+   // A texel space position q is sampled at uv = (q + 0.5) * texelSize
+   BRANCH if (min(ratio.x, ratio.y) >= 2.)
+   {
+      const vec2 w0 = vec2(wx.x + wx.y, wy.x + wy.y); // texels base-1 and base
+      const vec2 w1 = vec2(wx.z + wx.w, wy.z + wy.w); // texels base+1 and base+2
+      const vec2 t0 = (base - 0.5 + vec2(wx.y, wy.y) / w0) * texelSize;
+      const vec2 t1 = (base + 1.5 + vec2(wx.w, wy.w) / w1) * texelSize;
+      return (w0.x * w0.y) * texStereoNoLod(tex_fb, vec2(t0.x, t0.y)).rgb + (w1.x * w0.y) * texStereoNoLod(tex_fb, vec2(t1.x, t0.y)).rgb
+         + (w0.x * w1.y) * texStereoNoLod(tex_fb, vec2(t0.x, t1.y)).rgb + (w1.x * w1.y) * texStereoNoLod(tex_fb, vec2(t1.x, t1.y)).rgb;
+   }
+   const vec2 wm = vec2(wx.y + wx.z, wy.y + wy.z); // texels base and base+1
+   const vec2 tm = (base + 0.5 + vec2(wx.z, wy.z) / wm) * texelSize;
+   const vec2 t0 = (base - 0.5) * texelSize; // texel base-1
+   const vec2 t2 = (base + 2.5) * texelSize; // texel base+2
+   const vec3 cx = vec3(wx.x, wm.x, wx.w);
+   const vec3 cy = vec3(wy.x, wm.y, wy.w);
+   const vec3 tx = vec3(t0.x, tm.x, t2.x);
+   const vec3 ty = vec3(t0.y, tm.y, t2.y);
+   vec3 acc = vec3(0., 0., 0.);
+   UNROLL for (int j = 0; j < 3; j++)
+   {
+      UNROLL for (int i = 0; i < 3; i++)
+         acc += (cx[i] * cy[j]) * texStereoNoLod(tex_fb, vec2(tx[i], ty[j])).rgb;
+   }
+   return acc;
+}
+
+#endif
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
 // Main fragment shader
 
 void main()
 {
    // v_texcoord0 is pixel perfect sampling which here means between the pixels resulting from supersampling (for 2x, it's in the middle of the 2 texels)
 
+   #ifdef NOFILTER
    vec3 result = texStereoNoLod(tex_fb, v_texcoord0).rgb;
+   #elif defined(STEREO)
+   vec3 result = fbResampleBicubic(v_texcoord0, v_eye);
+   #else
+   vec3 result = fbResampleBicubic(v_texcoord0);
+   #endif
 
    // moving AO before tonemap does not really change the look
    #ifdef AO
@@ -525,24 +636,50 @@ void main()
          //  MaxCLL); however, HDR10 distribution systems must deliver the static metadata, when present."
          // -> thus, do own tonemapping (also as BGFX sets the static metadata (state: 11/2024) just to the displays capacities)
 
-         // bring back into original range (so NOT scaled to display range)
-         result /= sceneLum_x_invDisplayMaxLum;
-
-         const float y_old = dot(result,vec3(0.2627,0.6780,0.0593));
-         if(y_old >= FLT_MIN_VALUE)
+         BRANCH if (isBT2390Mapping)
          {
-            float y = y_old;
-
-            // simple spline based curve from videolan, which ends up almost linear in practice with the parameters we use, up to being fully linear on ~1000+ nits displays
-            y -= spline_src_pivot;
-            y = y > 0. ? ((spline_qa * y + spline_qb) * y + spline_slope) * y : (spline_pa * y + spline_slope) * y;
-            y += spline_dst_pivot;
-
-            result *= y/y_old; //!! very minimalistic simplistic "brightness" scale
+            // result is relative to the reported display peak here (1.0 is eetf_peakNits)
+            if (eetf_knee < 1.) // Without shoulder (display peak above the assumed scene maximum), values are left unchanged
+            {
+               BRANCH if (isBT2390HuePreserving)
+               {
+                  // Applied to max(R,G,B), scaling all components by the same ratio: keeps the hue and the saturation, so bright colored lights
+                  // stay fully saturated instead of going toward white (much more colorful than the legacy spline or SDR tonemapping)
+                  const float brightness = max(result.r, max(result.g, result.b));
+                  if (brightness >= FLT_MIN_VALUE)
+                     result *= BT2390Map(brightness) / brightness;
+               }
+               else
+               {
+                  // Applied to each PQ encoded R'G'B' component: bright saturated highlights desaturate toward white as their brightest
+                  // component is compressed more than the others, like the display clipping of the legacy spline (and like SDR tonemapping)
+                  result = vec3(BT2390Map(result.r), BT2390Map(result.g), BT2390Map(result.b));
+               }
+            }
          }
+         else
+         {
+            // Legacy spline. Note: the spline parameters are in nits, while the luminance below is relative to the SDR white (1.0)
 
-         // do not scale by headroom twice, so divide by it (see col *= displayMaxLum;)
-         result *= sceneLum_x_invDisplayMaxLum;
+            // bring back into original range (so NOT scaled to display range)
+            result /= sceneLum_x_invDisplayMaxLum;
+
+            const float y_old = dot(result,vec3(0.2126,0.7152,0.0722)); // Rec.709 luminance (the values are linear sRGB)
+            if(y_old >= FLT_MIN_VALUE)
+            {
+               float y = y_old;
+
+               // simple spline based curve from videolan, which ends up almost linear in practice with the parameters we use, up to being fully linear on ~1000+ nits displays
+               y -= spline_src_pivot;
+               y = y > 0. ? ((spline_qa * y + spline_qb) * y + spline_slope) * y : (spline_pa * y + spline_slope) * y;
+               y += spline_dst_pivot;
+
+               result *= y/y_old; //!! very minimalistic simplistic "brightness" scale
+            }
+
+            // do not scale by headroom twice, so divide by it (see col *= displayMaxLum;)
+            result *= sceneLum_x_invDisplayMaxLum;
+         }
       #endif
    }
    #ifdef TM_OUT_GAMMA
@@ -607,27 +744,36 @@ void main()
       // Apply display max luminance to scale the 0..1 tonemapped range to the maximum nits supported
       col *= displayMaxLum;
 
-      // Linear sRGB to REC2020
-      const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mtxFromRows3
-      (
-         vec3(0.6274, 0.0691, 0.0164),
-         vec3(0.3293, 0.9195, 0.0880),
-         vec3(0.0433, 0.0113, 0.8956)
-      );
-      col = mul(col, LINEAR_SRGB_TO_LINEAR_REC2020);
+      BRANCH if (isScRGB)
+      {
+         // scRGB is linear sRGB (Rec.709 primaries), scaled so that 1.0 is 80 nits (displayMaxLum is in this unit)
+         gl_FragColor = vec4(col, 1.0);
+      }
+      else
+      {
+         // Linear sRGB to REC2020
+         const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mtxFromRows3
+         (
+            vec3(0.6274, 0.0691, 0.0164),
+            vec3(0.3293, 0.9195, 0.0880),
+            vec3(0.0433, 0.0113, 0.8956)
+         );
+         col = mul(col, LINEAR_SRGB_TO_LINEAR_REC2020);
 
-      // Apply REC20 PQ
-      // HDR10 ( 497,  497,  497) encodes exactly D65 white at 80 nits luminance
-      // HDR10 (1023, 1023, 1023) encodes exactly D65 white at 10000 nits luminance
-      // Linear -> ST2084
-      const float m1 = (2610. / 4096.) / 4.;
-      const float m2 = (2523. / 4096.) * 128.;
-      const float c1 =  3424. / 4096.;
-      const float c2 = (2413. / 4096.) * 32.;
-      const float c3 = (2392. / 4096.) * 32.;
-      const vec3 cp = pow(col, vec3_splat(m1));
-      col = pow((c1 + c2 * cp) / (1.0 + c3 * cp), vec3_splat(m2));
+         // Apply REC20 PQ
+         // HDR10 ( 497,  497,  497) encodes exactly D65 white at 80 nits luminance
+         // HDR10 (1023, 1023, 1023) encodes exactly D65 white at 10000 nits luminance
+         // Linear -> ST2084
+         const float m1 = (2610. / 4096.) / 4.;
+         const float m2 = (2523. / 4096.) * 128.;
+         const float c1 =  3424. / 4096.;
+         const float c2 = (2413. / 4096.) * 32.;
+         const float c3 = (2392. / 4096.) * 32.;
+         // Negative components (out of the BT.2020 gamut, or from the color grade) would give NaN in pow, which the float postprocess buffers keep and FXAA/SMAA/CAS spread
+         const vec3 cp = pow(max(col, vec3_splat(0.0)), vec3_splat(m1));
+         col = pow((c1 + c2 * cp) / (1.0 + c3 * cp), vec3_splat(m2));
 
-      gl_FragColor = vec4(col, 1.0);
+         gl_FragColor = vec4(col, 1.0);
+      }
    }
 }

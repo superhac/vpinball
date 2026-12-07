@@ -1,23 +1,24 @@
 # Command Line
 
+When no command is given, VPX starts in the frontend mode (see [Frontend.md](Frontend.md)).
+
 VPX supports the following command line options:
 
 | Command | Description |
 | --- | - |
 | -h, -help, -? | Displays the following info |
 | -v                     | Displays the version |
-| -UnregServer   | Unregister VP functions |
-| -RegServer     | Register VP functions |
+| -UnregServer   | Unregister VP functions (Windows editor build only) |
+| -RegServer     | Register VP functions (Windows editor build only) |
 | | |
-| -Minimized               | Start the windows editor in the 'invisible' minimized window mode |
-| -ExtMinimized            | Start the windows editor in the 'invisible' minimized window mode, but with enabled Pause Menu |
-| | |
-| -GLES [value]            | Overrides the global emission scale (day/night setting, value range: 0.115..0.925) [Deprecated, uses ini settings instead] |
+| -Minimized               | Deprecated. With -Play: debugger disabled |
+| -ExtMinimized            | Deprecated, no effect: silently ignored |
 | | |
 | -LessCPUthreads          | Limit the amount of parallel execution |
 | -PrefPath [path]         | Use a custom preferences path instead of default |
 | | |
-| -Edit [filename]         | Load file into VP |
+| -Edit [opt filename]     | Start the table editor (the Win32 editor on Windows editor builds, the live editor elsewhere), optionally loading the given file. If loading fails, the editor starts as if no file was given |
+| -WinEdit [opt filename]  | Start the Win32 editor, optionally loading the given file (Windows editor build only) |
 | -LiveEdit [opt filename] | Start in live editor mode. If a filename is provided, loads it as the table to edit |
 | -Play [filename]         | Load and play file |
 | | |

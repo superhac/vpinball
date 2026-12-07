@@ -13,6 +13,12 @@
 #include "math/vector.h"
 #include "unordered_dense.h"
 
+#include "core/AudioLaneMixer.h"
+#include "core/CaptureSpec.h"
+#include "core/GameSession.h"
+#include "core/LoadingUIController.h"
+#include "core/TexturePreloader.h"
+#include "core/TimerManager.h"
 #include "core/ScriptInterpreter.h"
 #include "input/InputManager.h"
 #include "plugins/ControllerPlugin.h"
@@ -25,8 +31,10 @@
 #include "utils/wintimer.h"
 #include "VPXPluginAPIImpl.h"
 
+class AttractCapture;
 class Ball;
 class BaseTexture;
+class CaptureProgressScreen;
 class Flasher;
 class HitTimer;
 class IEditable;
@@ -67,6 +75,10 @@ enum ProfilingMode
 
 class Player final
 {
+   // The session lifecycle is implemented by the session object, reaching host services through the player
+   friend class GameSession;
+   friend class LoadingUIController;
+
 public:
    enum class PlayMode
    {
@@ -74,7 +86,8 @@ public:
       EditPOV,
       LiveEdit,
       FullEdit,
-      CaptureAttract
+      CaptureAttract,
+      Frontend // Mini frontend session, running on a synthetic empty table (no table file loaded)
    };
 
    // Overrides for the PlayerVR.AskToTurnOn setting (and the forced-off rule of the edit modes) when a
@@ -87,7 +100,15 @@ public:
       ForceOff // Do not create a VR device whatever the setting says
    };
 
-   Player(PinTable *const table, const PlayMode playMode, LoadProgress &loadProgress, const VROverride vrOverride = VROverride::Auto);
+   struct CaptureRuntimeOptions
+   {
+      bool hideWindows = false;
+      int playfieldWidth = 0;
+      int playfieldHeight = 0;
+      int uiRotationQuarterTurns = 0;
+   };
+
+   Player(PinTable *const table, const PlayMode playMode, LoadProgress &loadProgress, const VROverride vrOverride = VROverride::Auto, const CaptureRuntimeOptions *captureOptions = nullptr);
    ~Player();
 
    void LockForegroundWindow(const bool enable);
@@ -95,12 +116,19 @@ public:
    string GetPerfInfo();
 
    void SetPlayState(const bool isPlaying, const uint32_t delayBeforePauseMs = 0); // Allow to play/pause during UI interaction or to perform timed simulation steps (still needs the player window to be focused).
-   bool IsPlaying(const bool applyWndFocus = true) const { return (m_playMode == PlayMode::CaptureAttract) || (m_wantsToPlay && (applyWndFocus ? m_playfieldWnd->IsFocused() : true) && !IsEditorMode()); }
+   bool IsPlaying(const bool applyWndFocus = true) const { return (m_playMode == PlayMode::CaptureAttract) || (m_wantsToPlay && ((applyWndFocus && !s_ignoreWndFocus) ? m_playfieldWnd->IsFocused() : true) && !IsEditorMode()); }
+   static inline bool s_ignoreWndFocus = false; // Automated runs (vpx-test): keep playing (no pause, no pause overlay) when the playfield window is not focused
    void OnFocusChanged(); // On focus lost, pause player and show mouse cursor
+   void ShowTouchControlsHint(); // First launches with a touch screen: present the touch controls
    bool ShouldHideDesktopCursor() const; // In VR, only hide the shared OS cursor when the desktop display presents a game surface (cabinet / cabinet+ancillary scene render)
 
-   uint32_t m_pauseTimeTarget = 0;
-   bool m_step = false; // If set to true, the physics engine will do a single physic step and stop simulation (turning this flag to false)
+   // Runtime state of the current table session: the session scoped members of the player are reference forwarders
+   // to it, keeping the relocation transparent to their callers (they must be declared after the session object)
+   GameSession m_gameSession;
+   LoadingUIController m_loadingUI;
+
+   uint32_t &m_pauseTimeTarget = m_gameSession.m_pauseTimeTarget;
+   bool &m_step = m_gameSession.m_step; // If set to true, the physics engine will do a single physic step and stop simulation (turning this flag to false)
 
    PinTable *m_ptable; // The played table (which can eventually be a shallow copy of a table to allow being modified by the script without changing the original table)
    bool m_tblMirrorEnabled = false; // Mirror tables left to right.  This is activated by a cheat during table selection.
@@ -143,7 +171,7 @@ public:
    // live editor). With suspend = true, the current session (and any already suspended sessions of the
    // same base table) is pushed onto the suspended stack carried over to the new session, and restored
    // when the new session ends.
-   void RequestSessionRestart(PinTable *table, PlayMode playMode, VROverride vr, bool suspend);
+   void RequestSessionRestart(PinTable *table, PlayMode playMode, VROverride vr, bool suspend, const std::shared_ptr<CaptureSpec> &captureSpec = nullptr);
 
    // A session switch request pending at game loop end, taken over by the host (see TakeTableSwitch)
    struct SessionSwitch
@@ -153,6 +181,8 @@ public:
       VROverride vr = VROverride::Auto; // VR override to apply to the new session
       bool openEditor = false; // Open the editor UI in the new session (suspended session had it opened)
       vector<StackedTable> suspended; // Suspended sessions carried over (references are owned)
+      CaptureRuntimeOptions captureOptions;
+      std::shared_ptr<CaptureSpec> captureSpec;
    };
 
    // To be called by the host after the game loop has ended: if the session was ended by a session
@@ -165,17 +195,43 @@ public:
    // when the newer sessions end). To be called before GameLoop.
    void AdoptSuspendedSessions(vector<StackedTable> &&stack) { m_tableStack = std::move(stack); }
 
+   static bool ShouldOpenEditorAfterTransition(bool editorWasOpened, bool targetIsLiveCopy, const PlayMode *playModeOverride, const StackedTable *restore);
+
 private:
    vector<StackedTable> m_tableStack;
    PinTable *m_pendingTable = nullptr; // Table requested through SetTable (a reference is owned until applied)
    SessionSwitch m_pendingSwitch; // Session switch requested through SetTable/RequestSessionRestart (references are owned until taken by the host)
    bool m_pendingTableStack = false;
+   PinTable *m_frontendReturnTable = nullptr; // Frontend table of the session chain (a reference is owned), returned to in-place when a play session ends
+   bool m_pendingTablePlayModeOverride = false; // True when the pending in-place transition also changes the play mode (converted session restart)
+   PlayMode m_pendingTablePlayMode = PlayMode::Play;
    volatile bool m_pendingTablePop = false;
    bool m_frameMutexHeld = false; // True while the game thread owns the render frame mutex, in which case table transitions must be deferred (BGFX only)
+   // Single threaded loops (DX9/OpenGL): true from PrepareFrame to SubmitFrame, as the recorded frame references the session's render
+   // resources (render probe targets, meshes, samplers): table transitions are deferred until it is submitted
+   bool m_framePrepared = false;
    void ProcessTableTransitions();
-   void ApplyTableTransition(PinTable *newTable, bool stackTable, const StackedTable *restore);
-   void InitTableSession(bool isInitial);
-   void ShutdownTableSession();
+   void ApplyTableTransition(PinTable *newTable, bool stackTable, const StackedTable *restore, const PlayMode *playModeOverride = nullptr);
+   bool CanSwitchTableInPlace(PinTable *table, PlayMode playMode, VROverride vr) const;
+   // Settings bound at the player creation (render device and resolution, audio devices, loaded plugins), compared by CanSwitchTableInPlace.
+   // Not the current table's settings: a device setting saved during a session (e.g. MSAA from the frontend) would otherwise never apply
+   struct CreationConfig
+   {
+      int stereo3D = 0;
+      int msaaSamples = 0;
+      bool compressTextures = false;
+      bool useNVidiaAPI = false;
+      float aaFactor = 1.f;
+      string soundDeviceBG, soundDevice, soundDeviceHaptic;
+      int sound3D = 0, sound3DBackglass = 0, sound3DHaptic = 0;
+      int hdrOutputColorSpace = 0; // Color output settings (BGFX only, see RenderDevice::m_hdrOutputMode)
+      bool colorManagedSDR = false, hdrAncillaryWindows = false;
+      vector<std::pair<VPX::Properties::PropertyRegistry::PropId, bool>> pluginEnables; // Enable setting and state of each plugin at creation
+      static CreationConfig FromSettings(const Settings &settings);
+   };
+   CreationConfig m_creationConfig;
+   bool TryRecordInPlaceRestart(PinTable *table, PlayMode playMode, VROverride vr);
+   void SetupAncillaryOutputs(const PinTable *previousTable);
 
 public:
    // Saves the used textures cache: the textures drawn by the player, uploaded at load by the next plays. Called at the end of the
@@ -186,50 +242,28 @@ public:
 private:
    // Used textures cache (used_textures.xml in the table cache folder): the textures drawn in the previous plays, with their sampler
    // variant and the number of saves since they were last drawn
-   struct UsedTexture
-   {
-      bool linear = false;
-      int age = 0;
-   };
-   ankerl::unordered_dense::map<string, UsedTexture> m_usedTextures;
+   TexturePreloader::UsedTextureMap &m_usedTextures = m_gameSession.m_usedTextures;
    void LoadUsedTextures();
 
    void LockRenderThread();   // Wait for the render thread to be idle and take ownership of the render frame (BGFX only)
    void UnlockRenderThread(); // Release render frame ownership, letting the game loop resume (BGFX only)
+   // Startup loading screen (BGFX, not in the mobile apps or the editor): shown after the physics initialization until the game starts.
+   // The startup phases block the main thread, so frames are only rendered between them (continuously during the texture loading)
 
 public:
-   // Stats shared between the texture loading worker threads and the loading UI
-   struct TextureLoadStats
-   {
-      void Reset()
-      {
-         nImagesTotal = 0;
-         nImagesDone = 0;
-         nPixelsTotal = 0;
-         nPixelsDone = 0;
-         nCompressed = 0;
-         skipCompression = false;
-         inFlight.clear();
-      }
-      std::atomic<int> nImagesTotal { 0 }; // Total number of images in the table
-      std::atomic<int> nImagesDone { 0 }; // Images processed so far (loaded, cached, or failed)
-      std::atomic<uint64_t> nPixelsTotal { 0 }; // Sum of image sizes (width*height) in the table, used as the progress denominator
-      std::atomic<uint64_t> nPixelsDone { 0 }; // Sum of the image sizes processed so far
-      std::atomic<int> nCompressed { 0 }; // Images that went through the compression path
-      std::atomic<bool> skipCompression { false }; // Set by the user to discard all pending texture compressions
-      std::mutex inFlightMutex;
-      vector<std::pair<const Texture *, bool>> inFlight; // Images being processed by the worker threads (flagged once in the compression phase)
-   };
-   TextureLoadStats m_texLoadStats;
-   bool m_isLoading = false; // True while the initial table content is being loaded (the loading UI is displayed instead of the game)
+   TextureLoadStats &m_texLoadStats = m_gameSession.m_texLoadStats;
+   bool &m_isLoading = m_loadingUI.m_isLoading; // True while the initial table content is being loaded (the loading UI is displayed instead of the game)
+   bool &m_isStartupLoading = m_loadingUI.m_isStartupLoading; // True while the loading UI covers the whole startup (see BeginStartupLoadingScreen), not only the texture compression
+   string &m_startupLoadingPhase = m_loadingUI.m_startupLoadingPhase; // Startup phase shown by the loading UI (main thread only)
+   float GetStartupProgress() const { return m_loadProgress->GetProgress() / 100.f; } // Overall startup progress, 0..1
 
-   uint64_t m_timeUpdateTimeStamp = 0; // Timestamp in computer time that correspond to last update of game time
-   double m_time_sec = 0.0; // current physics time
-   uint32_t m_time_msec = 0; // current physics time
-   uint32_t m_last_frame_time_msec = 0; // used for non-physics controlled animations to update once per-frame only, aligned with m_time_msec
+   uint64_t &m_timeUpdateTimeStamp = m_gameSession.m_timeUpdateTimeStamp; // Timestamp in computer time that correspond to last update of game time
+   double &m_time_sec = m_gameSession.m_time_sec; // current physics time
+   uint32_t &m_time_msec = m_gameSession.m_time_msec; // current physics time
+   uint32_t &m_last_frame_time_msec = m_gameSession.m_last_frame_time_msec; // used for non-physics controlled animations to update once per-frame only, aligned with m_time_msec
 
-   Ball *m_pactiveball = nullptr; // ball the script user can get with ActiveBall
-   Ball *m_pactiveballDebug = nullptr; // ball the debugger will use as ActiveBall when firing events
+   Ball *&m_pactiveball = m_gameSession.m_pactiveball; // ball the script user can get with ActiveBall
+   Ball *&m_pactiveballDebug = m_gameSession.m_pactiveballDebug; // ball the debugger will use as ActiveBall when firing events
 
    MsgPI::MsgPluginManager m_pluginManager;
    VPXPluginAPIImpl m_pluginAPI;
@@ -237,9 +271,9 @@ public:
 private:
    bool m_wantsToPlay = true; // If we want the player to play beside the player focus state
    bool m_playing = true; // If the player is actually playing or not
-   bool m_trackTableSessionStats = false; // If the play statistics of the current table session are collected (see docs/FileLayout.md)
-   uint64_t m_tableSessionStartTime = 0; // Start time of the current uninterrupted play run in us, or 0 while the game is paused or stats are not tracked
-   uint64_t m_tableSessionPlayTime = 0; // Accumulated play time of the current table session in us, excluding paused time
+   bool &m_trackTableSessionStats = m_gameSession.m_trackTableSessionStats; // If the play statistics of the current table session are collected (see docs/FileLayout.md)
+   uint64_t &m_tableSessionStartTime = m_gameSession.m_tableSessionStartTime; // Start time of the current uninterrupted play run in us, or 0 while the game is paused or stats are not tracked
+   uint64_t &m_tableSessionPlayTime = m_gameSession.m_tableSessionPlayTime; // Accumulated play time of the current table session in us, excluding paused time
 
    LoadProgress m_defaultLoadProgress; // Logging reporter used after construction, as the caller's one may be gone by then
    LoadProgress *m_loadProgress; // The caller's reporter during construction (a dialog for the Win32 editor, logging elsewhere), then m_defaultLoadProgress
@@ -251,6 +285,7 @@ public:
    void UpdateGameLogic();
 
    VideoSyncMode GetVideoSyncMode() const { return m_playMode == Player::PlayMode::CaptureAttract ? VideoSyncMode::VSM_NONE : m_videoSyncMode; }
+   bool IsUIOnlyFrameRateLimited() const;
    void SetVideoSyncMode(VideoSyncMode mode) { m_videoSyncMode = mode; }
    float GetTargetRefreshRate() const { return m_maxFramerate; }
    void SetTargetRefreshRate(float v) { m_maxFramerate = v < 0.f ? m_playfieldWnd->GetRefreshRate() : v == 0.f ? 10000.f : v < 24.f ? 24.f : v; }
@@ -285,15 +320,16 @@ private:
 public:
    Ball *CreateBall(const float x, const float y, const float z, const float vx, const float vy, const float vz, const float radius, const float mass);
    void DestroyBall(Ball *pBall);
+   void RemoveBallFromSession(Ball *pBall);
 
-   PhysicsEngine* m_physics = nullptr;
+   PhysicsEngine *&m_physics = m_gameSession.m_physics;
 
-   vector<Ball *> m_vball;
+   vector<Ball *> &m_vball = m_gameSession.m_vball;
 
-   int m_minphyslooptime; // minimum physics loop processing time in usec (0-1000), effort to reduce input latency (mainly useful if vsync is enabled, too)
+   int &m_minphyslooptime = m_gameSession.m_minphyslooptime; // minimum physics loop processing time in usec (0-1000), effort to reduce input latency (mainly useful if vsync is enabled, too)
 
 private:
-   vector<Ball *> m_vballDelete; // Balls to free at the end of the frame
+   vector<Ball *> &m_vballDelete = m_gameSession.m_vballDelete; // Balls to free at the end of the frame
 #pragma endregion
 
 
@@ -305,14 +341,7 @@ public:
    void TimerRelease(IEditable *editable);
 
 private:
-   bool m_deferTimerChanges = false;
-   vector<HitTimer *> m_vht;
-   struct TimerOnOff
-   {
-      HitTimer* m_timer;
-      bool m_enabled;
-   };
-   vector<TimerOnOff> m_changed_vht; // stores all en/disable changes to the m_vht timer list, to avoid problems with timers dis/enabling themselves
+   TimerManager &m_timers = m_gameSession.m_timers;
 #pragma endregion
 
 
@@ -383,19 +412,7 @@ public:
    float m_hapticVolume;
 
    // Snapshot of the plugin audio sources and their open streams, for diagnostics
-   struct AudioLaneInfo
-   {
-      struct Stream
-      {
-         unsigned int sampleRate;
-         unsigned int channels;
-         bool isFloat;
-      };
-      string name;
-      float mixerVolume;
-      bool overridden; // Muted, replaced by another source (e.g. AltSound replacing PinMAME's sound)
-      vector<Stream> streams;
-   };
+   using AudioLaneInfo = AudioLaneMixer::AudioLaneInfo;
    vector<AudioLaneInfo> GetAudioLaneInfos() const;
 
    float GetAudioLaneMixerVolume(uint64_t laneId) const;
@@ -405,23 +422,7 @@ public:
 
 private:
    int m_pauseMusicRefCount = 0;
-
-   static void OnAudioUpdated(const unsigned int msgId, void *userData, void *msgData);
-   static void OnAudioSrcChanged(const unsigned int msgId, void *userData, void *msgData);
-   static void OnGetAudioOutput(const unsigned int msgId, void *userData, void *msgData);
-   unsigned int m_onAudioUpdatedMsgId;
-   unsigned int m_onAudioSrcChangedMsgId;
-   unsigned int m_getAudioSrcMsgId;
-   unsigned int m_getAudioOutputMsgId;
-   mutable std::mutex m_audioSourceMutex;
-   struct AudioLane
-   {
-      AudioSrcId source = { };
-      bool overriden = false;
-      float mixerVolume = 1.f;
-      ankerl::unordered_dense::map<uint64_t, std::shared_ptr<VPX::AudioStreamPlayer>> streams;
-   };
-   ankerl::unordered_dense::map<uint64_t, AudioLane> m_audioLanes;
+   std::unique_ptr<AudioLaneMixer> m_audioLaneMixer;
 #pragma endregion
 
 public:
@@ -446,28 +447,47 @@ private:
 public:
    bool m_showDebugger = false; // Set to request opening the LiveUI debugger window (consumed by the player loop)
 
-   bool m_disablePauseMenu = false; // Pause menu (in-game UI) and debugger opening disabled; mirrors the -DisablePauseMenu command line flag
+   bool m_disablePauseMenu = false; // Debugger (and user input close request) opening disabled; set by the legacy -Minimized command line option
 
    bool m_debugBalls = false;    // Draw balls in the foreground via 'O' key
 
-   bool m_noTimeCorrect = false; // Used so the frame after debugging does not do normal time correction
+   bool &m_noTimeCorrect = m_gameSession.m_noTimeCorrect; // Used so the frame after debugging does not do normal time correction
 
-   bool m_detectScriptHang; // Arm the script interpreter's hang watchdog (a script call that does not return is interrupted)
+   bool &m_detectScriptHang = m_gameSession.m_detectScriptHang; // Arm the script interpreter's hang watchdog (a script call that does not return is interrupted)
 
-   Primitive *m_implicitPlayfieldMesh = nullptr;
-   Flasher *m_implicitVRBackglass = nullptr;
+   Primitive *&m_implicitPlayfieldMesh = m_gameSession.m_implicitPlayfieldMesh;
+   Flasher *&m_implicitVRBackglass = m_gameSession.m_implicitVRBackglass;
 
    // External DMD and displays, defined from script or captured
-   int2 m_dmdSize = int2(0, 0); // DMD defined through VPX API DMDWidth/DMDHeight/DMDPixels/DMDColoredPixels, dmd size is actually commited when pixels are commited
-   std::shared_ptr<BaseTexture> m_dmdFrame = nullptr;
-   std::atomic_uint m_dmdFrameId = 0;
+   int2 &m_dmdSize = m_gameSession.m_dmdSize; // DMD defined through VPX API DMDWidth/DMDHeight/DMDPixels/DMDColoredPixels, dmd size is actually commited when pixels are commited
+   std::shared_ptr<BaseTexture> &m_dmdFrame = m_gameSession.m_dmdFrame;
+   std::atomic_uint &m_dmdFrameId = m_gameSession.m_dmdFrameId;
 
    int m_nFrameToCapture = 0;
    int m_frameCaptureFPS = 0;
-   bool m_cutCaptureToLoop = true;
+   CaptureRuntimeOptions m_captureOptions;
+   std::unique_ptr<CaptureSpec> m_captureSpec;
+   std::shared_ptr<AttractCapture> m_attractCapture;
+   std::unique_ptr<CaptureProgressScreen> m_captureProgressScreen;
+   std::atomic<bool> m_captureFrameActive { false };
 
-   CComObject<ScriptInterpreter>* m_scriptInterpreter = nullptr;
-   unsigned int m_nScriptErrorNotification = 0;
+   struct CaptureResult
+   {
+      CaptureSpec::DisplayId display = CaptureSpec::DisplayId::Playfield;
+      vector<std::filesystem::path> frames;
+      std::filesystem::path outputFile;
+      int width = 0;
+      int height = 0;
+      int frameRate = 0;
+      bool framesEncoded = false;
+      bool skipped = false;
+      string error;
+   };
+   vector<CaptureResult> m_captureResults;
+   bool m_captureFailed = false;
+
+   CComObject<ScriptInterpreter> *&m_scriptInterpreter = m_gameSession.m_scriptInterpreter;
+   unsigned int &m_nScriptErrorNotification = m_gameSession.m_nScriptErrorNotification;
    void OnScriptError(ScriptInterpreter::ErrorType type, int line, int column, const string &description, const vector<string> &stackDump);
 
    PinballPlugin::ResURIResolver m_resURIResolver;

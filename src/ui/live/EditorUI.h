@@ -9,6 +9,7 @@
 #include "imgui_markdown/imgui_markdown.h"
 #include "editor/AreaLayout.h"
 #include "editor/AuditDialog.h"
+#include "editor/PhysicsProfileWizard.h"
 #include "editor/EditorAreaView.h"
 #include "editor/parts/EditorUIPart.h"
 #include "editor/Selection.h"
@@ -26,6 +27,7 @@
 #include "math/matrix.h"
 #include "parts/PartGroup.h"
 #include "renderer/Renderer.h"
+#include "renderer/XRHMDMonitor.h"
 #include "unordered_dense.h"
 #include "ui/VPXFileFeedback.h"
 
@@ -63,6 +65,7 @@ class EditorUI final
    // The editor's UI is split between sub components which, for the time being, access
    // the shared editor state directly (to be refined as domain objects are extracted)
    friend class AuditDialog;
+   friend class PhysicsProfileWizard;
    friend class EditorChrome;
    friend class OutlinerPanel;
    friend class PropertiesPanel;
@@ -101,6 +104,8 @@ public:
    // Same as PlayTest but in a VR session: the player is restarted as VR can not be toggled on a running
    // render device (edition is suspended and restored through the session restart)
    void PlayTestVR();
+   // Whether an OpenXR runtime and VR headset are available for a VR play test (probed in the background by the HMD monitor)
+   bool IsVRHeadsetAvailable();
 
    bool IsPreview() const
    {
@@ -132,9 +137,15 @@ private:
    InputManager *m_pininput;
    std::unique_ptr<Renderer>& m_renderer;
 
+   // XR: the OpenXR headset probe runs on the HMD monitor's worker thread (instance creation may
+   // block for seconds while the runtime starts); the lease keeps it probing while this editor
+   // session is open, the published availability gating the VR play test action
+   std::unique_ptr<VPX::XR::HMDMonitor::Lease> m_vrMonitorLease;
+
    // Sub components (UI panels & modals)
    EditorChrome m_chrome;
    AuditDialog m_auditDialog;
+   PhysicsProfileWizard m_physicsProfileWizard;
    RendererInspectionModal m_inspectionModal;
    PartLibraryPanel m_partLibrary;
    ScriptPanel m_scriptPanel;
@@ -226,8 +237,8 @@ private:
    vector<std::shared_ptr<EditorUIPart>> m_savedMultiSel;
    bool m_pointDragPending = false; // Left button is down on a selected point (drag not started yet)
    bool m_pointDragActive = false; // Left button drag is moving the selected points
-   float m_pointDragZ = 0.f; // Table Z coordinate of the plane in which points are dragged
-   Vertex2D m_pointDragPos; // Last drag position in table coordinates
+   float m_pointDragZ = 0.f; // Z coordinate of the plane in which points are dragged, in the edited part's reference space
+   Vertex2D m_pointDragPos; // Last drag position in the edited part's coordinates
    bool CanEnterPointEdit() const;
    void EnterPointEditMode();
    void ExitPointEditMode(bool restoreSelection);
@@ -380,13 +391,6 @@ private:
 
    // Asynchronous file operations: table loading and saving run on a worker thread while a modal progress
    // feedback blocks all user interaction. The result is applied on the main thread in RenderUI.
-   struct FileOpFeedback final : public VPXFileFeedback
-   {
-      std::atomic<unsigned int> progress { 0 };
-      std::atomic<unsigned int> length { 0 };
-      void SetProgress(const unsigned int value) override { progress = value; }
-      void SetLength(const unsigned int value) override { length = value; }
-   };
    struct AsyncFileOp
    {
       enum class Type
@@ -399,7 +403,7 @@ private:
       Type type = Type::Load;
       std::filesystem::path filename; // File being loaded or saved
       string displayPath; // Path displayed in the progress modal
-      FileOpFeedback feedback;
+      AtomicVPXFileFeedback feedback;
       HRESULT result = E_FAIL; // Written by the worker thread before flagging the operation as completed
       std::atomic<bool> completed { false };
       std::thread worker;
@@ -660,9 +664,10 @@ private:
    // viewport shortcuts — on their own camera definition (see ViewportPane::RenderUI):
    // the pane under the mouse, or the one holding an in-progress drag (captured pane)
    ViewportPane *m_hoverVp = nullptr; // Viewport pane whose image is hovered this frame
+   ViewportPane *m_lastHoverVp = nullptr; // Last hovered viewport pane: target of the viewport actions while none is hovered (e.g. View menu)
    ViewportPane *m_captureVp = nullptr; // Viewport pane holding an in-progress mouse interaction
    ViewportPane *HoveredViewportPane() const;
-   ViewportPane *GetTargetViewport() const; // Pane owning viewport actions: flying > dragged > hovered > first
+   ViewportPane *GetTargetViewport() const; // Pane owning viewport actions: flying > dragged > hovered > last hovered > first
 
    // Blueprint panes process their own 2D canvas interactions the same way (see
    // BlueprintPane::RenderUI): the pane under the mouse, or the one capturing a drag
