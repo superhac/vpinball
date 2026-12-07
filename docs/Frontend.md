@@ -42,6 +42,28 @@ scaled by `Frontend.TableAudioVolume`. With `Frontend.TableAudio` enabled, the s
 is open and when a table is launched. With `Frontend.LaunchAudio` enabled, the `(AudioLaunch)` media
 plays once when a table is launched.
 
+## Media capture
+
+The frontend can capture the medias of a table by running it in attract mode:
+
+- 'Capture media' in the table menu or in the media manager captures the selected table
+- 'Capture all missing medias' in the 'Media capture' section of the frontend settings captures, for every
+  table of the catalog, the enabled displays that do not have a media of their type yet (any format). The
+  entry shows the number of captures and an estimated duration (startup wait and capture length, table
+  loading and encoding come on top)
+
+Each enabled display (playfield, backglass, score view, topper) gives a video (H.264, `.f4v`) or a still
+image (`.webp`), depending on `Frontend.CaptureMode`, written to the table's `medias` folder (created if
+needed) as `(Playfield) table.f4v`, `(Backglass) table.f4v`, `(ScoreView) table.f4v` and `(Topper) table.f4v`
+(`.webp` for stills), replacing an existing file of the same name. A display on which the table renders nothing (e.g. no
+backglass) is skipped.
+
+The table is loaded and runs its attract mode without sound, VR or stereo, with its outputs rendered in
+hidden windows (desktop) or offscreen (mobile and single screen platforms), while a progress screen is
+shown. Recording starts after `Frontend.CaptureStartupWait` seconds of simulated attract mode, and videos
+end after `Frontend.CaptureVideoLength` seconds, or earlier when a loop of the attract mode is detected.
+The 'Exit Game' action cancels the capture (and the rest of a batch). The frontend then shows the new medias.
+
 ## Settings
 
 | Setting | Description |
@@ -63,6 +85,16 @@ plays once when a table is launched.
 | Frontend.NavFilterValue | Value of the table filter: the tag, the manufacturer, or the decade start year (e.g. `1990`) depending on the filter type |
 | Frontend.NavSort | Sort key of the displayed tables: 0 = title (default), 1 = year, 2 = manufacturer, 3 = last played, 4 = play count |
 | Frontend.NavSortAscending | Sort tables in ascending order of the sort key (default enabled) |
+| Frontend.CaptureMode | Type of captured medias: 0 = video (default), 1 = still image |
+| Frontend.CaptureStartupWait | Seconds of attract mode simulated before the capture starts, 0 to 300 (default 30) |
+| Frontend.CaptureVideoLength | Maximum video length in seconds, 1 to 300 (default 30); attract loop detection may make it shorter |
+| Frontend.CaptureVideoFPS | Frames per second of captured videos, 1 to 120 (default 30) |
+| Frontend.CaptureVideoCRF | x264 constant rate factor, 0 to 51 (default 20): lower is higher quality and larger files |
+| Frontend.CaptureVideoPreset | x264 preset, from 0 = ultrafast to 8 = veryslow (default 5 = medium): slower presets compress better |
+| Frontend.CapturePlayfieldViewMode | Playfield view mode of the captures: 0 = table default, 1 = desktop, 2 = cabinet, 3 = full single screen |
+| Frontend.CapturePlayfieldEnabled | Capture the playfield (default enabled) |
+| Frontend.CaptureBackglassEnabled, Frontend.CaptureScoreViewEnabled, Frontend.CaptureTopperEnabled | Capture the backglass, the score view, the topper (default disabled) |
+| Frontend.Capture[Display]Width, Frontend.Capture[Display]Height | Capture size in pixels of each display (Playfield, Backglass, ScoreView, Topper), 0 = the current output size (default) |
 
 ## Navigation
 
@@ -222,7 +254,7 @@ The element types are:
     hidden again on a stop trigger; animated medias restart playing from their beginning when
     a start trigger fires and freeze while hidden. The default is `show` / `none`
 - `text`: markdown text drawn in its rectangle, with `{placeholder}` substitution of table
-  informations: `{title}`, `{manufacturer}`, `{year}`, `{authors}`, `{playcount}`, `{runtime}`,
+  informations: `{title}`, `{manufacturer}`, `{year}`, `{description}`, `{authors}`, `{playcount}`, `{runtime}`,
   `{last-played}`, `{rating}` and `{table-filename}`. Strings holding blanks or `#` are double
   quoted, `\n` encoding line breaks. Its fields are:
   - `rect` (required) and `markdown` (required)
@@ -252,8 +284,22 @@ The element types are:
   of `[x, y1, y2]` control points relative to the element rectangle with a bottom left origin
   (y up): for a cell at horizontal position x, y1/y2 are the lower/upper edges its height is
   scaled to fit, linearly interpolated between the control points (which also define the cell
-  elevation, curved bands raising the centered cell). Seven cells span the band; the band is
+  elevation, curved bands raising the centered cell). Seven cells span the band by default; the band is
   written either inline (`band: [[0, 0.1, 0.9], ...]`) or as a block of `- [x, y1, y2]` lines.
+  Its optional fields are:
+  - `orientation`: `horizontal` (default) or `vertical`. A vertical wheel slides its cells from
+    top to bottom, and its control points are `[y, x1, x2]` with a top left origin: for a cell
+    at vertical position y, x1/x2 are the left/right edges its width is scaled to fit (which
+    also define its horizontal position). The cell height is bounded by the cell spacing,
+    scaled up where the band is wider than its narrowest control point
+  - `rotation` and `pivot` (vertical wheels): lay the cells out like the spokes of a wheel.
+    Each cell is turned by `rotation` degrees per step away from the selection, around a hub
+    located at the horizontal position `pivot` (relative to the element rectangle, negative
+    values placing it left of the rectangle) and at the height of the band center. The
+    selected cell stays level at the band center, the others follow the circle around the hub
+  - `cells`: the number of cells spanning the band, from 1 to 31 (default 7)
+  - `unselected-alpha`: opacity of the cells away from the selection, from 0 to 1 (default 1)
+
   When a table has no wheel media, the `wheel-empty-AR.<img|video>` placeholder (if any) is
   drawn instead with the table name overlaid
 - `list`: a vertical scrolling list of the table titles, the selection highlighted and kept

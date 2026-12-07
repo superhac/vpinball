@@ -572,7 +572,8 @@ static bool IsHDR10OutputSupported()
 }
 
 // Whether the backend can present a RGBA16F swapchain in the scRGB (linear Rec.709, 1.0 is 80 nits) colorspace. DX11/DX12: same condition
-// as HDR10 (a display in HDR mode at init). Metal: macOS displays with EDR headroom, where 1.0 is the SDR white. Vulkan: the surface must
+// as HDR10 (a display in HDR mode at init). Metal: macOS displays with EDR headroom, where 1.0 is the SDR white (BGFX checks the main
+// screen, not the one of the window, so a window on another screen may get the wrong capability). Vulkan: the surface must
 // list VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT (with any format, see the Vulkan note in RenderThread). OpenGL: never.
 static bool IsScRGBOutputSupported()
 {
@@ -3761,6 +3762,14 @@ void RenderDevice::SetRenderTarget(const string& name, RenderTarget* rt, const b
       }
       rt->m_lastRenderPass = m_currentPass;
    }
+}
+
+bool RenderDevice::ResumePass(RenderPass* const pass)
+{
+   if (pass == nullptr || pass->m_rt->m_lastRenderPass != pass)
+      return false;
+   m_currentPass = pass;
+   return true;
 }
 
 void RenderDevice::AddRenderTargetDependency(RenderTarget* rt, const bool needDepth)

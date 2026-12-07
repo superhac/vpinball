@@ -11,6 +11,7 @@
 #include "meshes/ballMesh.h"
 #include "parts/ball.h"
 #include "parts/Collection.h"
+#include "parts/flasher.h"
 #include "parts/light.h"
 #include "parts/pintable.h"
 #include "physics/cabinet/NudgeHandler.h"
@@ -1213,12 +1214,31 @@ void Renderer::SetupCRTRender(int profile, const bool isBackdrop, const vec3& co
    m_renderDevice->m_DMDShader->SetTechnique(useNuanceCrt ? ShaderTechnique::display_CRTnuance_world : ShaderTechnique::display_CRT_world);
 }
 
+vector<IEditable*> Renderer::GetPartsInRenderOrder() const
+{
+   // Desktop backdrop overlays (display flashers, textboxes) float over the scene like a separate window: they are drawn without
+   // depth test, so they are submitted last, as their sorting after the transparents (kOverlayDepthShift) only holds within a pass
+   vector<IEditable*> ordered;
+   vector<IEditable*> overlays;
+   for (IEditable* const part : g_pplayer->m_ptable->GetParts())
+   {
+      if (part->m_desktopBackdrop
+         && (part->GetItemType() == eItemTextbox
+            || (part->GetItemType() == eItemFlasher && static_cast<const Flasher*>(part)->m_d.m_renderMode != FlasherData::FLASHER)))
+         overlays.push_back(part);
+      else
+         ordered.push_back(part);
+   }
+   ordered.insert(ordered.end(), overlays.begin(), overlays.end());
+   return ordered;
+}
+
 void Renderer::DrawStatics()
 {
    const unsigned int mask = m_render_mask;
    const bool isNoBackdrop = m_activeView->HasNoBackdrop() || ((m_render_mask & Renderer::REFLECTION_PASS) != 0);
    m_render_mask |= Renderer::STATIC_ONLY;
-   for (auto renderable : g_pplayer->m_ptable->GetParts())
+   for (auto renderable : GetPartsInRenderOrder())
       RenderItem(renderable, isNoBackdrop);
    m_render_mask = mask;
 }
@@ -1233,7 +1253,7 @@ void Renderer::DrawDynamics(bool onlyBalls)
    {
       if (!isBackdropEdit)
          m_activeView->DrawBulbLightBuffer();
-      for (auto renderable : g_pplayer->m_ptable->GetParts())
+      for (auto renderable : GetPartsInRenderOrder())
       {
          if (isBackdropEdit && !renderable->m_desktopBackdrop)
             continue;
@@ -1267,7 +1287,9 @@ void Renderer::DrawSprite(
    if (tex)
       m_renderDevice->m_DMDShader->SetTexture(ShaderUniform::tex_sprite, tex, SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    m_renderDevice->m_DMDShader->SetVector(ShaderUniform::glassArea, 0.f, 0.f, 1.f, 1.f);
-   m_renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+   // The backdrop image keeps the cleared far depth (see RenderView::DrawBackground). Textboxes use the caller's depth state, writing depth 0 like all desktop backdrop parts (see vs_dmd.sc)
+   if (backdrop)
+      m_renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
    // Screen space quad, not mirrored: the mirrored default cull mode must not apply
    m_renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
    m_renderDevice->DrawTexturedQuad(m_renderDevice->m_DMDShader, vertices);
@@ -2007,10 +2029,12 @@ void Renderer::ClearEmbeddedAncillaryWindow(VPXWindowId window, const VPX::Rende
 
    RenderDevice* const rd = m_renderDevice;
    rd->ResetRenderState();
-   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
-   // TODO Depth write without depth test only maps to BGFX_STATE_WRITE_Z, which D3D11 ignores (depth writes need DepthEnable), so the depth is
-   //      likely not cleared: enable ZENABLE with Z_ALWAYS instead (see also the SSR TODO in RenderView::Render)
-   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE); // Also clear depth to avoid AO artefacts
+   // Also write depth 0 (see vs_dmd.sc): the postprocessing skips these pixels like desktop backdrop parts. Embedded windows show display
+   // referred content of a separate display, so like the color grade, the tonemapper, AO, SSR and AA do not apply to them.
+   // Depth writes require the depth test to be enabled (all APIs ignore them otherwise), hence Z_ALWAYS
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ZFUNC, RenderState::Z_ALWAYS);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
    DrawEmbeddedQuad(outputRT, m_outputX, m_outputY, m_outputW, m_outputH, 0.f, 0.f, 0.f);
 
    UpdateBasicShaderMatrix();
@@ -2167,7 +2191,7 @@ void PrecompSplineTonemap(const float displayMaxLum, float out[6])
 // The scene maximum is assumed to be 1000 nits like for PrecompSplineTonemap, or the display peak if higher (no shoulder then).
 // Deliberate deviation from BT.2390: the shoulder end slope is the average shoulder slope instead of 0, and is continued above the assumed
 // scene maximum instead of clipping, leaving the clipping to the display as the reported peak may be wrong (checked monotonic numerically)
-void PrecompBT2390Tonemap(const float displayMaxLum, float out[4])
+void PrecompBT2390Tonemap(const float displayMaxLum, float out[5])
 {
    const float srcMaxPQ = pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, max(1000.f, displayMaxLum));
    const float maxL = min(pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, displayMaxLum) / srcMaxPQ, 1.f);
@@ -2176,6 +2200,7 @@ void PrecompBT2390Tonemap(const float displayMaxLum, float out[4])
    out[1] = maxL;
    out[2] = srcMaxPQ;
    out[3] = knee < 1.f ? (maxL - knee) / (1.f - knee) : 1.f; // Shoulder end slope (BT.2390: 0)
+   out[4] = pl_hdr_rescale(PL_HDR_PQ, PL_HDR_NITS, knee * srcMaxPQ) / displayMaxLum; // Knee start, linear, relative to the display peak (shader early out)
 }
 
 // Precompute the allenwp tonemapping curve parameters for AgX on the CPU,
@@ -2394,6 +2419,8 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
                      / maxDisplayLuminance, // Apply SDR whitepoint (1.0 -> white point in nits), then scale down by maximum luminance (in nits) of display to get a relative value before before tonemapping, equal to 1/GetHDRHeadRoom()
                   maxDisplayLuminance / 10000.f, // Apply back maximum luminance in nits of display after tonemapping, scaled down to PQ limits (1.0 is 10000 nits)
                   1.f);
+               // Note: only used by the WCG technique (fb_wcgtonemap), which this path does not use. If it ever does, the highlight mapping needs
+               // the same setup as RenderView::SetupTonemapping (Player.HDRHighlightMapping, PrecompBT2390Tonemap, spline2.z as mode selector)
                float spline_params[6];
                PrecompSplineTonemap(maxDisplayLuminance, spline_params);
                rd->m_FBShader->SetVector(ShaderUniform::spline1, spline_params[0], spline_params[1], spline_params[2], spline_params[3]);
