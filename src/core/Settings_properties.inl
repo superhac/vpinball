@@ -258,7 +258,7 @@ PropString(Frontend, TableFolders, "Table Folders"s, "Semicolon separated list o
 PropBool(Frontend, SetupDone, "Setup Done"s, "Set when the startup wizard is finished or dismissed with 'Don't ask again': it is not auto opened anymore"s, false);
 PropString(Frontend, DisplaySignature, "Display Signature"s, "Reserved, currently unused"s, ""s);
 PropString(Frontend, ThemeFolders, "Theme Folders"s, "Semicolon separated list of root folders which are scanned for frontend themes"s, ""s);
-PropString(Frontend, Theme, "Theme"s, "Selected frontend theme (theme folder name), empty to use the first one found"s, ""s);
+PropString(Frontend, Theme, "Theme"s, "Selected frontend theme (theme folder name), empty to use the base theme"s, ""s);
 PropString(Frontend, LastTable, ""s, "Last selected frontend table, used to restore the wheel position across sessions"s, ""s);
 PropBool(Frontend, CacheDiscardStale, "Discard Stale Cache"s, "Delete table cache folders whose table is no longer present in the scanned folders"s, true);
 PropEnum(Frontend, TextureCacheLimit, "Texture Cache Limit"s, "Number of most recently played tables whose texture cache is kept"s, int, 7, "None"s, "1 table"s, "2 tables"s, "5 tables"s, "10 tables"s, "25 tables"s, "50 tables"s, "Unlimited"s);
@@ -272,6 +272,7 @@ PropEnum(Frontend, NavFilter, "Table Filter"s, "Filter applied to the tables dis
 PropString(Frontend, NavFilterValue, "Table Filter Value"s, "Value of the frontend table filter (tag, manufacturer or decade start year depending on the filter type)"s, ""s);
 PropEnum(Frontend, NavSort, "Table Sort"s, "Sort key of the tables displayed in the frontend"s, int, 0, "Title"s, "Year"s, "Manufacturer"s, "Last played"s, "Play count"s);
 PropBool(Frontend, NavSortAscending, "Table Sort Ascending"s, "Sort frontend tables in ascending order of the sort key"s, true);
+PropBool(Frontend, NavSortIgnoreArticles, "Ignore Leading Articles"s, "Ignore a leading 'The', 'A' or 'An' when sorting frontend tables by title"s, false);
 PropEnum(Frontend, CaptureMode, "Capture Mode"s, "Type of table media captured by the frontend"s, int, 0, "Video"s, "Still image"s);
 PropInt(Frontend, CaptureStartupWait, "Capture Startup Wait"s, "Seconds of attract mode simulated before capture starts"s, 0, 300, 30);
 PropInt(Frontend, CaptureVideoLength, "Capture Video Length"s, "Maximum target video length in seconds (attract loop detection may produce a shorter video)"s, 1, 300, 30);
