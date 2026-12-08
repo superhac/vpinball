@@ -143,22 +143,22 @@ PropString(Player, GfxBackend, "Graphics Backend"s, "Graphics API/backend used f
 #endif
 #endif
 PropEnum(Player, ShowFPS, "Show FPS"s, "Performance overlay display mode"s, int /* PerfUI::PerfMode */, 0, "Disable"s, "FPS"s, "Full"s);
-PropBool(Player, SSRefl, "Additive Screen Space Reflection"s, "Add global screen space reflections to the entire scene (for tables that enable them)"s, true);
+PropBool(Player, SSRefl, "Additive Screen Space Reflection"s, "Add global screen space reflections to the entire scene (for tables that enable them)"s, !g_isMobile);
 PropBool(Player, HDRDisableToneMapper, "Disable tonemapping on HDR display"s, "Do not perform tonemapping when rendering on a high dynamic range (HDR) capable monitor/gfxboard/OS"s, true);
 PropFloat(Player, HDRGlobalExposure, "HDR Display Global Exposure"s, "Global exposure scale multiplier for high dynamic range (HDR) capable monitors"s, 0.f, 5.f, 1.f);
 
 // TODO Revisit the defaults here and/or remove completely: once compared on enough displays, consider BT.2390 as the default (keeps the normal brightness range mostly 1:1, unlike the older custom spline)
 PropEnum(Player, HDRHighlightMapping, "HDR Highlight Mapping"s,
    "How the brightest parts of the image are fitted into the brightness range of a HDR display ('Disable tonemapping on HDR display' must be enabled).\n"
-   "- Legacy spline (default): custom curve.\n"
-   "- BT.2390 (experimental): keeps the normal brightness range mostly unchanged (1:1) and only compresses the brightest highlights smoothly "
-   "(based on ITU-R BT.2390 EETF). Brighter highlights keep rising slowly instead of being "
-   "clipped, as the display peak reported by the system may be wrong. Applied to each color component, so very bright colored "
-   "lights go toward white.\n"
-   "- BT.2390, hue preserving (experimental): same curve, applied to the brightest color component and scaling the others by the same ratio, "
-   "which keeps very bright colored lights fully saturated (much more colorful).\n"
-   "Applied immediately, to compare them."s,
-   int, 0, "Legacy spline (default)"s, "BT.2390 (experimental)"s, "BT.2390, hue preserving (experimental)"s);
+   "- Custom spline (default): smooth s-curve, but approaches linear with the display peak capability (towards 1000 nits+).\n"
+   "- BT.2390 (experimental): keeps normal brightness range mostly unchanged (1:1). Only compresses the brightest highlights smoothly "
+   "(ITU-R BT.2390 EETF). Brighter highlights keep rising slowly instead of being "
+   "clipped (as display peak reported by the system may be wrong), applied to each color component (very bright colored "
+   "lights go toward white).\n"
+   "- BT.2390, hue preserving (experimental): same curve, applied to the brightest color component and scaling the others accordingly "
+   "(keeps very bright colored lights fully saturated, so more colorful).\n"
+   "Applied immediately for comparisons."s,
+   int, 0, "Custom spline (default)"s, "BT.2390 (experimental)"s, "BT.2390, hue preserving (experimental)"s);
 
 // Color output settings (read once when the render device is created, see RenderDevice::m_hdrOutputMode)
 // TODO Revisit: experimental, so the defaults keep the previous behavior. Once tested on enough setups, candidates for new defaults:
@@ -212,7 +212,7 @@ PropFloatStepped(Player, AAFactor, "Full Scene Anti Aliasing"s,
 PropEnum(Player, MSAASamples, "MSAA level"s,
    "Set the amount of MSAA samples.\nMSAA can help reduce geometry aliasing at the cost of performance and GPU memory.\nThis can improve image quality if not using supersampling.\nNot available with DirectX 9"s, int,
    0, "Disabled"s, "4 Samples"s, "6 Samples"s, "8 Samples"s);
-PropEnum(Player, FXAA, "Post processed antialiasing"s, "Select between different antialiasing techniques that offer different quality vs performance balances"s, int, 7, "Disabled"s,
+PropEnum(Player, FXAA, "Post processed antialiasing"s, "Select between different antialiasing techniques that offer different quality vs performance balances"s, int, g_isMobile ? 0 : 7, "Disabled"s,
    "Fast FXAA"s, "Standard FXAA"s, "Quality FXAA"s, "Fast NFAA"s, "Standard DLAA"s, "Quality SMAA"s, "Quality FAAA"s);
 PropEnum(Player, Sharpen, "Post processed sharpening"s, "Select between different sharpening techniques that offer different quality vs performance balances"s, int, 0, "Disabled"s, "CAS"s, "Bilateral CAS"s);
 
@@ -294,7 +294,7 @@ PropInt(Frontend, CaptureTopperHeight, "Capture Topper Height"s, "Topper capture
 
 // UI & input settings
 PropString(Input, Devices, "Devices"s, "List of known devices"s, ""s);
-PropBool(Input, RawKeyboard, "Raw Keyboard Input"s, "Windows-only: read the keyboard through raw input (precise event times / lower latency). Disable only if key remapping tools (keyboard hooks, e.g. AutoHotkey) misbehave"s, true);
+PropBool(Input, RawKeyboard, "Raw Keyboard Input"s, "Windows-only: read the keyboard through raw input (precise event times / lower latency). Disable only if key remapping tools (keyboard hooks, e.g. AutoHotkey or external Frontends) misbehave"s, false);
 
 // Plumb settings
 PropBool(Player, SimulatedPlumb, "Plumb Simulation"s, "Enable/Disable mechanical Tilt plumb simulation"s, true);

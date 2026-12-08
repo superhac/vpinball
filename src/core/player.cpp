@@ -1055,6 +1055,7 @@ void Player::ApplyTableTransition(PinTable *const newTable, const bool stackTabl
 
    m_ptable = newTable; // The adopted reference becomes the player's one
    g_settingsService.SetTableOverride(&m_ptable->GetSettings());
+   m_pluginAPI.PluginUI().ReloadSettings();
    m_playMode = restore ? restore->playMode : playModeOverride ? *playModeOverride : (newTable->m_liveBaseTable ? PlayMode::Play : PlayMode::FullEdit);
 
    // Track the frontend table of the session chain: it is kept alive while playing so that ending a play
@@ -1105,6 +1106,9 @@ void Player::ApplyTableTransition(PinTable *const newTable, const bool stackTabl
 
    m_physics->StartPhysics();
    SetPlayState(true);
+
+   if (m_playMode == PlayMode::Frontend)
+      m_liveUI->m_frontendUI.OnFrontendSessionEntered();
 
    // A frontend table launch keeps its loading screen up through the switch: drop it now that the new session runs
    m_liveUI->m_frontendUI.EndTableLoading();
