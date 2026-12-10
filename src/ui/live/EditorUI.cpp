@@ -138,7 +138,14 @@ void EditorUI::ToggleSnapping()
 EditorUI::~EditorUI()
 {
    // The table outlives the editor (Player deletes the UI first)
-   m_fileOp.reset(); // Wait for a file operation in progress, its result being discarded with the session
+   // Wait for a file operation in progress. A successful save still completes (OnSaved), other results are discarded
+   if (m_fileOp != nullptr && m_fileOp->type == AsyncFileOp::Type::Save)
+   {
+      m_fileOp->worker.join();
+      if (SUCCEEDED(m_fileOp->result))
+         (m_fileOp->saveTable != nullptr ? m_fileOp->saveTable : m_table)->OnSaved(m_fileOp->savedPath);
+   }
+   m_fileOp.reset();
    RestorePartsVisibility();
    SaveAreaLayoutSettings(); // Persist the layout and the view setups for the next session
 }
@@ -243,14 +250,25 @@ void EditorUI::OnScriptError(const ScriptInterpreter::ErrorType type, const int 
    m_scriptPanel.OnScriptError(type, line, column, description, stackDump);
 }
 
-void EditorUI::PlayTest()
+void EditorUI::PlayTest() { PlayTest(false); }
+
+void EditorUI::PlayTestCabinet() { PlayTest(false, true); }
+
+void EditorUI::TweakTest() { PlayTest(true); }
+
+void EditorUI::PlayTest(const bool tweakMode, const bool cabinetMode)
 {
    if (IsInspectMode())
       return;
    // The editor visibility overrides must not leak into the duplicated table used for the play session
    RestorePartsVisibility();
    PinTable *const liveTable = m_table->CopyForPlay();
-   m_player->SetTable(liveTable, Player::TableTransition::Stack);
+   if (cabinetMode)
+      liveTable->SetViewSetupOverride(BG_FULLSCREEN);
+   if (tweakMode)
+      m_player->SetTable(liveTable, Player::TableTransition::Stack, Player::PlayMode::LiveEdit);
+   else
+      m_player->SetTable(liveTable, Player::TableTransition::Stack);
    // The pane views must not draw over the play session (RenderPane re-arms them when the editor comes back)
    for (const auto &[id, view] : m_areaViews)
       if (auto *const vp = dynamic_cast<ViewportPane *>(view.get()); vp != nullptr && vp->GetView() != nullptr) // A pane never rendered has no view
@@ -325,7 +343,7 @@ void EditorUI::SaveTable()
       m_liveEditedMaterials.clear();
       m_liveEditedParts.clear();
       if (skipped > 0)
-         m_liveUI.PushNotification(std::to_string(skipped) + " edited part(s) of types other than primitive or light were NOT copied to the startup table"s, 8000);
+         m_liveUI.PushNotification(std::to_string(skipped) + " edited part(s) of types other than primitive or light were NOT copied to the startup table", 8000);
    }
    else if (m_table->m_filename.empty())
    {
@@ -353,22 +371,33 @@ void EditorUI::SaveTableAs()
    const SDL_DialogFileFilter filters[] = { isPack ? packFilter : tableFilter, isPack ? tableFilter : packFilter };
    if (defaultLocation.empty())
       defaultLocation = PathFromString(m_table->GetSettings().GetRecentDir_LoadDir()) / "new_table.vpx";
-   else if (lowerCase(PathToUTF8(defaultLocation.extension())) != ".vpz"s)
+   else if (lowerCase(PathToUTF8(defaultLocation.extension())) != ".vpz"sv)
    {
       std::error_code ec;
       if (!std::filesystem::is_directory(defaultLocation, ec))
          defaultLocation.replace_extension(".vpx");
    }
    const string location = PathToUTF8(defaultLocation); // SDL expects UTF-8
+   struct SaveAsDialogData
+   {
+      std::shared_ptr<string> result;
+      SDL_DialogFileFilter filters[2];
+   };
    ShowSaveFileDialog(
       [](void *userdata, const char *const *filelist, int filter)
       {
-         auto *res = static_cast<std::shared_ptr<string> *>(userdata);
+         auto *res = static_cast<SaveAsDialogData *>(userdata);
          if (filelist != nullptr && filelist[0] != nullptr)
-            **res = filelist[0];
+         {
+            std::filesystem::path path = PathFromUTF8(filelist[0]);
+            const string extension = lowerCase(PathToUTF8(path.extension()));
+            if (filter >= 0 && filter < 2 && extension != ".vpx"s && extension != ".vpz"s)
+               path += "."s + res->filters[filter].pattern;
+            *res->result = PathToUTF8(path);
+         }
          delete res;
       },
-      new std::shared_ptr<string>(m_pendingSaveAsPath), //
+      new SaveAsDialogData { m_pendingSaveAsPath, { filters[0], filters[1] } }, //
       m_player->m_playfieldWnd->GetCore(), filters, static_cast<int>(std::size(filters)), location.empty() ? nullptr : location.c_str());
 }
 
@@ -558,13 +587,12 @@ void EditorUI::StartFileOp(std::unique_ptr<AsyncFileOp> op)
          RestorePartsVisibility(); // Save the authored visibility, not the editor display state
       AsyncFileOp *const fileOp = op.get();
       PinTable *const table = op->saveTable != nullptr ? op->saveTable : m_table;
-      // Invalid reference cleanup mutates the table (part fields and the material/texture lookup maps): it must run
-      // here, on the UI thread, as the save worker thread runs while the render thread keeps reading the table
-      table->RemoveInvalidReferences();
+      // Only the file write runs on the worker: PrepareSave (here) and OnSaved (FinishFileOp) change the table
+      table->PrepareSave();
       op->worker = std::thread(
          [fileOp, table]()
          {
-            fileOp->result = table->Save(fileOp->feedback);
+            fileOp->result = table->WriteTableFile(fileOp->filename, fileOp->feedback, fileOp->savedPath);
             fileOp->completed = true;
          });
       break;
@@ -633,28 +661,22 @@ void EditorUI::FinishFileOp()
       break;
 
    case AsyncFileOp::Type::Save:
-      // Saves must always report their result: a failed save was previously silent (and looked like a successful one)
-      // FIXME A failed write is reported twice: PinTable::WriteTableFile already shows IDS_SAVEERROR through ShowError
-      if (FAILED(result))
-         m_liveUI.PushNotification("SAVE FAILED: '" + op->displayPath + "'", 15000);
-      else
-         m_liveUI.PushNotification("Saved '" + op->displayPath + "'", 5000);
+      // Failures are already reported by PinTable::WriteTableFile
       if (SUCCEEDED(result))
       {
+         m_liveUI.PushNotification("Saved '" + PathToUTF8(op->savedPath) + '\'', 5000);
+         (op->saveTable != nullptr ? op->saveTable : m_table)->OnSaved(op->savedPath);
          m_undo.SetCleanPoint(SaveDirtyState::Clean);
          // Start a new undo record on next edit (instead of merging it with the previous one), so that the table gets marked dirty again
          m_lastUndoPart = nullptr;
          m_lastUndoId = 0;
-         if (op->restoreOnFailure)
+         if (op->saveAs)
             g_settingsService.GetAppSettings().SetRecentDir_LoadDir(PathToString(m_table->m_filename.parent_path()), false);
 #ifdef __EMSCRIPTEN__
-         MAIN_THREAD_EM_ASM({ if (Module.onFileSaved) Module.onFileSaved(UTF8ToString($0)); }, op->displayPath.c_str());
+         // The file actually written (.vpx for a .vpt or extensionless name). TODO editor exports stay in browser memory, and pack
+         // folders outside an imported folder download file by file (see shell.html)
+         MAIN_THREAD_EM_ASM({ if (Module.onFileSaved) Module.onFileSaved(UTF8ToString($0)); }, PathToUTF8(op->savedPath).c_str());
 #endif
-      }
-      else if (op->restoreOnFailure)
-      {
-         m_table->m_filename = op->previousFilename;
-         m_table->m_title = op->previousTitle;
       }
       break;
    }
@@ -793,22 +815,19 @@ void EditorUI::RenderUI()
    // Apply the file picked by the asynchronous 'Save As' file dialog (deferred to the main thread, in edit mode)
    if (!IsInspectMode() && m_pendingSaveAsPath && !m_pendingSaveAsPath->empty() && m_fileOp == nullptr)
    {
-      // The table is saved through its filename: set it for the save, and restore it if the save fails (which reports the error)
+      // The table only takes the picked file as its file once saved (see PinTable::SaveAs)
       auto op = std::make_unique<AsyncFileOp>();
       op->type = AsyncFileOp::Type::Save;
-      op->restoreOnFailure = true;
-      op->previousFilename = m_table->m_filename;
-      op->previousTitle = m_table->m_title;
-      m_table->m_filename = PathFromUTF8(*m_pendingSaveAsPath);
-      m_table->m_title = TitleFromFilename(m_table->m_filename);
-      op->filename = m_table->m_filename;
-      op->displayPath = PathToUTF8(m_table->m_filename);
+      op->saveAs = true;
+      op->filename = PathFromUTF8(*m_pendingSaveAsPath);
+      op->displayPath = PathToUTF8(op->filename);
       m_pendingSaveAsPath = nullptr;
-      // A folder selection is a VPZ folder pack: the directory must exist for the table to be saved as a folder (not a .vpx file)
+      // A picked folder is a folder pack, created by the save if missing: a trailing separator marks it (a missing 'name.vpx'
+      // folder would otherwise be saved as a .vpx file)
       if (m_pendingSaveAsFolder)
       {
          m_pendingSaveAsFolder = false;
-         std::filesystem::create_directories(m_table->m_filename);
+         op->filename /= "";
       }
       StartFileOp(std::move(op));
    }
@@ -1017,6 +1036,12 @@ void EditorUI::RenderUI()
       if (CurveEditOp::HandleShortcuts(*this))
       {
          // Point edit mode tool (e.g. Ctrl+B bevel)
+      }
+      else if (ImGui::IsKeyPressed(ImGuiKey_F7) && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
+      {
+         // Play a shallow copy of the edited table with the editor opened on it (tweak mode)
+         if (!IsInspectMode() && !m_table->IsLocked())
+            TweakTest();
       }
       else if (ImGui::IsKeyPressed(ImGuiKey_F5) && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
       {
@@ -3301,7 +3326,7 @@ void EditorUI::Report(const string &message)
 void EditorUI::NotifyLockedPart(const IEditable *part)
 {
    if (part != nullptr)
-      m_liveUI.PushNotification("'"s + part->GetName() + "' is locked"s, 3000);
+      m_liveUI.PushNotification("'"s + part->GetName() + "' is locked", 3000);
 }
 
 void EditorUI::NotifyLockedParts(const int lockedCount)
@@ -3310,9 +3335,9 @@ void EditorUI::NotifyLockedParts(const int lockedCount)
       return;
    const int total = (int)m_multiSel.size();
    if (lockedCount >= total)
-      m_liveUI.PushNotification(total == 1 ? "Nothing done: '"s + m_multiSel[0]->GetEditable()->GetName() + "' is locked"s : "Nothing done: all the selected parts are locked"s, 3000);
+      m_liveUI.PushNotification(total == 1 ? "Nothing done: '"s + m_multiSel[0]->GetEditable()->GetName() + "' is locked" : "Nothing done: all the selected parts are locked"s, 3000);
    else
-      m_liveUI.PushNotification("Skipped "s + std::to_string(lockedCount) + " locked part(s)"s, 3000);
+      m_liveUI.PushNotification("Skipped " + std::to_string(lockedCount) + " locked part(s)", 3000);
 }
 
 bool EditorUI::ConsumedAreaEscape()

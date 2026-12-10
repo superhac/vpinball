@@ -23,8 +23,8 @@ FEATURES:
   . jukebox (attract) mode: after an idle delay, the wheel cycles through random tables with media
   . medias can be stills, animated images (APNG) or videos (incl. Matroska/WebM videos with an alpha layer)
   . themable layout: themes are YAML documents describing the layout as a draw sequence of different media (stills, animations or videos, from the theme or from a
-    table media type), markdown text with table placeholders ({title}, {manufacturer}, {year}, {playcount}, ...), the table wheel along a band, and a
-    scrolling table list; a 'base' theme is bundled
+    table media type), markdown text with table placeholders ({title}, {manufacturer}, {year}, {playcount}, ...), the table wheel along a band, and a scrolling table list;
+    they are selected per display and managed from the settings, a 'base' theme is bundled, and a layout matching the presentation is generated when no theme applies
   . media types are open-ended: every '(Type)' file name prefix found in a 'medias' folder defines a media slot; the score view uses a single '(ScoreView)' type
   . table media capture for the frontend: videos (H.264 .f4v) or stills (.webp) of the playfield, backglass, score view and topper, written to the table's 'medias' folder,
     for the selected table (table menu, media manager) or for all the missing medias of the catalog at once (settings)
@@ -145,7 +145,7 @@ FEATURES:
   . on the Windows platform, the presence of xinput.dll is not needed anymore, allowing to run VPX on Windows installs without the XBox Gaming Subsystem
   . on the Windows platform, the accessibility shortcuts are now fully disabled when playing
   . on the Windows platform, the Windows keys can now be used as a normal key input
-  . on the Windows platform, the keyboard can now be read through raw input (lower latency); should be enabled if possible ('Raw Keyboard Input' setting) e.g. if no key remapping tools like AutoHotkey or external Frontends are used
+  . on the Windows platform, the keyboard is now read through raw input (lower latency); can be disabled again if problems arise ('Raw Keyboard Input' setting) e.g. if key remapping tools like AutoHotkey or external Frontends misbehave
   . a few hardware devices and generic layouts are automatically detected, when this happens, the user is supposed to apply the corresponding default mapping.
     Explicit support for some very old hardware has been removed (Microsoft's Sidewinder, UltraCade's UltraPin,...)
     Explicit support for newer hardware has been added (Pinscape, Arcade2TV-XR)
@@ -166,14 +166,15 @@ FEATURES:
   configuration changes, Wayland compositor settings, window moved to another display)
   (Note that switching HDR on/off in the OS requires a player restart)
 - On macOS, the current EDR headroom is used, which follows the display brightness (instead of the maximum potential one),
-  and HDR10 output places the SDR white at 100 nits (Apple's reference white for PQ content)
-- Additional experimental/WIP HDR options (off by default, applied when the player is restarted unless noted):
-  . 'HDR Output Format' can prefer scRGB (16 bit floating point, linear) output with HDR10 as fallback; or HDR10 with scRGB as fallback; instead of HDR10 only (=default)
-    (scRGB is the native format of the Windows desktop compositor and of macOS EDR, and some drivers may offer it without HDR10)
-    (it comes at slightly lower performance, but with higher fidelity and better look of the liveUI)
+  and HDR output places the SDR white at 100 nits (Apple's reference white for PQ content)
+- 'HDR Output Format' (applied on player-restart only):
+  . HDR10 output can fall back to scRGB (16 bit floating point, linear) if HDR10 is not offered (=default); or scRGB output can be preferred, with HDR10 as fallback
+    (scRGB is the native format of the Windows desktop compositor and of macOS EDR,
+     it may come at slightly lower performance, but with higher fidelity and better look of the liveUI)
+- 'HDR Highlight Mapping' can use a curve based on ITU-R BT.2390 (per color component, or hue preserving); or a custom spline (=default).
+  all try to be as linear as feasible, and leave the clipping to the display (as the reported HDR display nit peak may be wrong)
+- Additional experimental/WIP HDR options (off by default, applied on player-restart only):
   . 'Color Managed SDR Output' (macOS only) tags SDR output explicitly as sRGB, so that macOS adapts its colors to wide gamut displays
-  . 'HDR Highlight Mapping' (changeable live) can use a curve based on ITU-R BT.2390; or a custom spline (=default).
-    both try to be as linear as possible, and leave the clipping to the display, as the reported HDR display nit peak may be wrong
   . 'HDR Ancillary Windows' optionally outputs the backglass, score view and topper windows in the same playfield HDR format
     when they are on a display in HDR mode, with their content placed at the display SDR white level
 

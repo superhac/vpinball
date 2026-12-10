@@ -914,9 +914,16 @@ void FrontendUI::BeginTableLoad(const TableCatalog::Entry &entry, const Player::
          CComObject<PinTable>::CreateInstance(&table);
          table->AddRef();
          const HRESULT hr = table->LoadGameFromFilename(tablePath, load->feedback);
-         PinTable *const loaded = FAILED(hr) && (hr != APPX_E_BLOCK_HASH_INVALID) && (hr != APPX_E_CORRUPT_CONTENT) ? nullptr : table;
+         PinTable *loaded = FAILED(hr) && (hr != APPX_E_BLOCK_HASH_INVALID) && (hr != APPX_E_CORRUPT_CONTENT) ? nullptr : table;
          if (loaded == nullptr)
             table->Release();
+         else if (load->playMode == Player::PlayMode::Play)
+         {
+            // Play sessions run on a copy, keeping the loaded table as the startup state of tweak mode
+            PinTable *const liveTable = loaded->CopyForPlay();
+            loaded->Release();
+            loaded = liveTable;
+         }
          load->table.store(loaded, std::memory_order_release);
          load->done.store(true, std::memory_order_release);
          // The owner may have been destroyed while the file was being parsed: it never polls
@@ -1752,6 +1759,39 @@ void FrontendUI::Update()
    const TableCatalog::Entry *const selected = GetSelected();
 
    DrawThemedLayout(selected);
+
+   if (!IsCatalogScanning() && CountCatalogEntries() == 0)
+   {
+      const char *const title = "No table to display";
+      const char *const message = "Define the table folder in Settings > Frontend Settings > Table Folders.";
+      ImDrawList *const drawList = ImGui::GetWindowDrawList();
+      const ImGuiStyle &style = ImGui::GetStyle();
+      const float dpi = m_liveUI.GetDPI();
+      const float maxWidth = io.DisplaySize.x * 0.85f;
+      ImFont *const titleFont = m_liveUI.GetOverlayBoldFont() != nullptr ? m_liveUI.GetOverlayBoldFont() : ImGui::GetFont();
+      ImFont *const messageFont = m_liveUI.GetOverlayFont() != nullptr ? m_liveUI.GetOverlayFont() : ImGui::GetFont();
+      float titleSize = style.FontSizeBase * 1.7f;
+      float messageSize = style.FontSizeBase;
+      const auto fitWidth = [maxWidth](ImFont *font, float &size, const char *text)
+      {
+         float width = font->CalcTextSizeA(size, FLT_MAX, 0.f, text).x;
+         if (width > maxWidth)
+         {
+            size *= maxWidth / width;
+            width = font->CalcTextSizeA(size, FLT_MAX, 0.f, text).x;
+         }
+         return width;
+      };
+      const float titleWidth = fitWidth(titleFont, titleSize, title);
+      const float messageWidth = fitWidth(messageFont, messageSize, message);
+      const float textHeight = titleSize + messageSize + 6.f * dpi;
+      const float top = (io.DisplaySize.y - textHeight) * 0.5f;
+      const ImU32 textColor = ImGui::GetColorU32(style.Colors[ImGuiCol_Text]);
+      const ImU32 dimColor = ImGui::GetColorU32(ImVec4(style.Colors[ImGuiCol_Text].x, style.Colors[ImGuiCol_Text].y, style.Colors[ImGuiCol_Text].z, 0.75f));
+      drawList->AddText(titleFont, titleSize, ImVec2((io.DisplaySize.x - titleWidth) * 0.5f, top), textColor, title);
+      drawList->AddText(messageFont, messageSize, ImVec2((io.DisplaySize.x - messageWidth) * 0.5f, top + titleSize + 6.f * dpi), dimColor, message);
+   }
+
    PersistNavigationPosition();
    if (m_navigationSaveAt != 0 && FrontendTimeMs() >= m_navigationSaveAt)
    {
@@ -2049,7 +2089,8 @@ void FrontendUI::MakeDefaultLayout()
    switch (ResolvePresentation())
    {
    case Presentation::Cabinet:
-      // The playfield media fills the whole window; other displays are fed through the ancillary renderer
+      // The playfield media fills the whole window over the blurred background; other displays are fed through the ancillary renderer
+      layout.elements.push_back(backgroundElement());
       layout.elements.push_back(mediaElement(TableCatalog::MediaType::Playfield, 0.f, 0.f, 1.f, 1.f));
       layout.elements.push_back(infoElement(0.56f, 0.06f, 0.43f, 0.10f));
       break;
@@ -2134,14 +2175,13 @@ void FrontendUI::DrawMediaElement(const size_t index, const TableCatalog::Entry 
    if (!media.themeFile)
    {
       const string type = ResolveTableMediaType(media, selected);
-      // The blurred backglass background falls back to the playfield, which needs the same
-      // quarter turn as the former hardcoded background (the backglass itself is not rotated)
-      const bool rotatedFallback = media.blur && StrCompareNoCase(media.source, TableCatalog::MediaType::Backglass) && StrCompareNoCase(type, TableCatalog::MediaType::Playfield)
-         && media.rotation == 0.f && !media.autoRotate;
-      const float rotation = rotatedFallback ? 90.f : media.rotation;
+      // The blurred backglass background falls back to the playfield, auto-rotated like the former
+      // hardcoded background (landscape media turned in a portrait box only)
+      const bool playfieldFallback = media.blur && StrCompareNoCase(media.source, TableCatalog::MediaType::Backglass) && StrCompareNoCase(type, TableCatalog::MediaType::Playfield)
+         && media.rotation == 0.f;
       // Table media crossfade from the currently shown image to the selection's one
       if (index < m_panes.size())
-         DrawPreviewImage(m_panes[index], want, media.blur ? type : string(), selected, pos, size, rotation, media.autoRotate, cover);
+         DrawPreviewImage(m_panes[index], want, media.blur ? type : string(), selected, pos, size, media.rotation, media.autoRotate || playfieldFallback, cover);
       return;
    }
 
@@ -2461,7 +2501,8 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
             continue;
          const float maxW = vertical ? (y2 - y1) * size.x : FLT_MAX;
          const float angle = spoked ? o * spokeStep : 0.f;
-         const float h = vertical ? (spoked ? spokeRadius * fabsf(spokeStep) : pxPerCell) * (y2 - y1) / narrowestBand : (y2 - y1) * size.y;
+         // The hub may be on either side of the band (signed radius): the cell size uses its distance
+         const float h = vertical ? (spoked ? fabsf(spokeRadius * spokeStep) : pxPerCell) * (y2 - y1) / narrowestBand : (y2 - y1) * size.y;
          const float cy = spoked ? spokePivot.y + spokeRadius * sinf(angle) : vertical ? pos.y + xNorm * size.y : pos.y + (1.f - (y1 + y2) * 0.5f) * size.y;
          const float cx = spoked ? spokePivot.x + spokeRadius * cosf(angle) : vertical ? pos.x + (y1 + y2) * 0.5f * size.x : pos.x + xNorm * size.x;
          const auto drawCell = [drawList, cx, cy, angle](const std::shared_ptr<Sampler> &texture, const ImVec2 &cellSize, const ImU32 color)
