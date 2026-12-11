@@ -24,6 +24,7 @@
 #include "ui/VPXFileFeedback.h"
 
 #include <fstream>
+#include <optional>
 
 
 namespace VPX::Frontend
@@ -259,8 +260,20 @@ VPXTexture FrontendUI::GetAuxTexture(AuxWindow &wnd, const std::filesystem::path
 }
 
 // The table played or edited by the previous session: a fresh frontend session (each
-// session has its own FrontendUI instance) puts the wheel back on it when it rescans
+// session has its own FrontendUI instance) puts the wheel back on it when it rescans,
+// seeding the asynchronous scan with its last catalog entry when one is available
 static std::filesystem::path s_resumeTablePath;
+static std::optional<TableCatalog::Entry> s_resumeTableEntry;
+
+static void SeedResumeTableEntry(TableCatalog &catalog)
+{
+   if (s_resumeTablePath.empty() || !s_resumeTableEntry.has_value() || s_resumeTableEntry->tablePath != s_resumeTablePath || !TableCatalog::TableExists(*s_resumeTableEntry))
+      return;
+   for (const TableCatalog::Entry &entry : catalog.GetEntries())
+      if (entry.tablePath == s_resumeTablePath)
+         return;
+   catalog.UpsertEntries(vector<TableCatalog::Entry> { *s_resumeTableEntry });
+}
 
 // Media folder of a capture session whose results must be picked up by the next frontend
 // session (capture sessions replace the frontend, so this is handed over statically)
@@ -407,6 +420,7 @@ void FrontendUI::Rescan()
       if (!lastTable.empty())
          s_resumeTablePath = PathFromUTF8(lastTable);
    }
+   SeedResumeTableEntry(m_catalog);
 
    // The cache is only a startup snapshot: it is shown immediately, then reconciled by this scan.
    if (!m_catalogCacheLoadAttempted)
@@ -624,6 +638,8 @@ void FrontendUI::AdoptCatalog(TableCatalog &&catalog, const bool restoreResumeSe
       wanted = s_resumeTablePath;
    else if (HasSelection())
       wanted = ViewEntry(m_selected)->tablePath;
+   if (restoreResumeSelection)
+      SeedResumeTableEntry(catalog);
    m_catalog = std::move(catalog);
 
    m_navViewDirty = true;
@@ -633,7 +649,10 @@ void FrontendUI::AdoptCatalog(TableCatalog &&catalog, const bool restoreResumeSe
    // A startup cache is only a snapshot: when it does not contain the resume target yet, keep the
    // path so the incremental scan can still select the table if it appears in a later batch.
    if (restoreResumeSelection && found)
+   {
       s_resumeTablePath.clear();
+      s_resumeTableEntry.reset();
+   }
 }
 
 void FrontendUI::ApplyCatalogScanUpdate(const CatalogScanUpdate &update)
@@ -660,7 +679,10 @@ void FrontendUI::ApplyCatalogScanUpdate(const CatalogScanUpdate &update)
    if (!wanted.empty() && !found && update.type == CatalogScanUpdate::Type::Reconcile && FindEntry(wanted) == nullptr)
       RememberTablePath(ViewEntry(m_selected) != nullptr ? ViewEntry(m_selected)->tablePath : std::filesystem::path(), false);
    if (restoringResumeSelection && (found || update.type == CatalogScanUpdate::Type::Reconcile))
+   {
       s_resumeTablePath.clear();
+      s_resumeTableEntry.reset();
+   }
 }
 
 void FrontendUI::LaunchSession(const Player::PlayMode playMode, const std::filesystem::path &tablePath)
@@ -897,11 +919,22 @@ void FrontendUI::BeginTableLoad(const TableCatalog::Entry &entry, const Player::
    const std::filesystem::path tablePath = entry.tablePath;
    m_tableLoad = load;
    RememberTablePath(tablePath, true); // The next frontend session puts the wheel back on it
+   if (const TableCatalog::Entry *const catalogEntry = FindEntry(tablePath); catalogEntry != nullptr)
+      s_resumeTableEntry = *catalogEntry;
+   else
+      s_resumeTableEntry.reset();
    g_settingsService.GetAppSettings().Save();
    m_navigationSaveAt = 0;
 
    m_tableAudio.reset();
    m_launchAudio.reset();
+   m_themeAudioSuspended = true;
+   for (ThemeAudioState &state : m_elementAudio)
+      if (state.player != nullptr && !state.paused)
+      {
+         state.player->Pause();
+         state.paused = true;
+      }
    if (g_settingsService.GetActiveSettings().GetFrontend_LaunchAudio() && entry.HasMedia("AudioLaunch"s))
       m_launchAudio = CreateAudioMedia(entry.GetMedia("AudioLaunch"s));
 
@@ -1025,7 +1058,13 @@ void FrontendUI::HandleInput()
    const bool nextHeld = input.IsPressed(input.GetUIRightActionId()) || input.IsPressed(input.GetUIDownActionId()) || input.IsPressed(input.GetRightFlipperActionId())
       || unmappedKeyDown(ImGuiKey_RightArrow, SDL_SCANCODE_RIGHT) || unmappedKeyDown(ImGuiKey_DownArrow, SDL_SCANCODE_DOWN);
    const int navDir = (nextHeld ? 1 : 0) - (prevHeld ? 1 : 0);
-   if (navDir != m_wheelNavDir)
+   if (m_wheelNavResync)
+   {
+      m_wheelNavResync = false;
+      m_wheelNavDir = navDir;
+      m_wheelNavSince = navDir != 0 ? FrontendTimeMs() : 0;
+   }
+   else if (navDir != m_wheelNavDir)
    {
       m_wheelNavDir = navDir;
       m_wheelNavSince = navDir != 0 ? FrontendTimeMs() : 0;
@@ -1672,8 +1711,16 @@ void FrontendUI::EndTableLoading()
 void FrontendUI::OnFrontendSessionEntered()
 {
    NoteUserInteraction();
+   m_themeAudioSuspended = false;
    m_jukeboxActive = false;
    m_jukeboxSelectionDirty = false;
+   m_wheelNavDir = 0;
+   m_wheelNavResync = true;
+   m_wheelNavSince = 0;
+   m_wheelDragging = false;
+   m_wheelVel = 0.f;
+   m_wheelWheelAccum = 0.f;
+   m_wheelPos = static_cast<float>(m_selected);
 }
 
 void FrontendUI::Update()
@@ -1704,6 +1751,7 @@ void FrontendUI::Update()
             load->captureSpec->batchState->completed++;
             load->captureSpec->batchState->failed++;
          }
+         m_themeAudioSuspended = false;
          m_player->m_isLoading = false;
          m_loadingPage.reset();
          m_liveUI.PushNotification(std::format("Failed to load table '{}'", load->title), 4000);
@@ -1747,6 +1795,7 @@ void FrontendUI::Update()
    HandleInput();
    UpdateTableAudio();
    PollCatalogScan();
+   UpdateThemeAudio();
 
    const ImGuiIO &io = ImGui::GetIO();
 
@@ -1877,14 +1926,120 @@ void FrontendUI::FireNavTriggers(const uint8_t trigger)
       if (element.type != FrontendTheme::Element::Type::Media)
          continue;
       if ((element.media.stopTriggers & trigger) != 0)
+      {
          m_elementVisible[i] = false;
+         if (i < m_elementAudio.size() && m_elementAudio[i].player != nullptr && !m_elementAudio[i].paused)
+         {
+            m_elementAudio[i].player->Pause();
+            m_elementAudio[i].paused = true;
+         }
+      }
       if ((element.media.startTriggers & trigger) != 0)
       {
          m_elementVisible[i] = true;
-         // The start trigger restarts the playback from its beginning, so animations replay on each navigation
-         if (m_media != nullptr)
-            if (const std::filesystem::path path = ResolveMediaPath(element.media, GetSelected(), m_themeFolder); !path.empty())
+         // The start trigger restarts the playback from its beginning, so animations and sounds replay on each navigation
+         if (const std::filesystem::path path = ResolveMediaPath(element.media, GetSelected(), m_themeFolder); !path.empty())
+         {
+            if (TableCatalog::IsAudioFile(path))
+               RestartThemeAudio(i, path);
+            else if (m_media != nullptr)
                m_media->RestartPlayback(path);
+         }
+      }
+   }
+}
+
+void FrontendUI::RestartThemeAudio(const size_t index, const std::filesystem::path &path)
+{
+   if (index >= m_elementAudio.size())
+      return;
+   ThemeAudioState &state = m_elementAudio[index];
+   const int volume = g_settingsService.GetActiveSettings().GetFrontend_TableAudioVolume();
+   const float mainVolume = m_player != nullptr ? m_player->m_backglassVolume : -1.f;
+   if (state.player != nullptr && state.path == path)
+   {
+      state.player->Stop();
+      state.player->SetVolume(static_cast<float>(volume) / 100.f);
+      if (m_player != nullptr)
+         state.player->SetMainVolume(mainVolume, m_player->m_playfieldVolume, m_player->m_hapticVolume);
+      state.player->Unpause();
+      state.volume = volume;
+      state.mainVolume = mainVolume;
+   }
+   else
+   {
+      state.player = CreateAudioMedia(path);
+      state.path = state.player != nullptr ? path : std::filesystem::path();
+      if (state.player != nullptr)
+      {
+         state.volume = volume;
+         state.mainVolume = mainVolume;
+      }
+   }
+   state.paused = false;
+}
+
+void FrontendUI::UpdateThemeAudio()
+{
+   if (m_player == nullptr || m_player->m_audioPlayer == nullptr)
+      return;
+   const int volume = g_settingsService.GetActiveSettings().GetFrontend_TableAudioVolume();
+   const float mainVolume = m_player->m_backglassVolume;
+   const TableCatalog::Entry *const selected = GetSelected();
+   for (size_t i = 0; i < m_themeLayout.elements.size() && i < m_elementAudio.size(); i++)
+   {
+      const FrontendTheme::Element &element = m_themeLayout.elements[i];
+      if (element.type != FrontendTheme::Element::Type::Media)
+         continue;
+      ThemeAudioState &state = m_elementAudio[i];
+      const std::filesystem::path path = ResolveMediaPath(element.media, selected, m_themeFolder);
+      if (path.empty() || !TableCatalog::IsAudioFile(path))
+      {
+         state.player.reset();
+         state.path.clear();
+         state.paused = false;
+         continue;
+      }
+      if (state.player != nullptr && state.path != path)
+      {
+         state.player.reset();
+         state.paused = false;
+      }
+
+      const bool active = !m_themeAudioSuspended && m_tableLoad == nullptr && i < m_elementVisible.size() && m_elementVisible[i] && (!m_jukeboxActive || element.showInAttract);
+      if (!active)
+      {
+         if (state.player != nullptr && !state.paused)
+         {
+            state.player->Pause();
+            state.paused = true;
+         }
+         continue;
+      }
+
+      if (state.player == nullptr)
+      {
+         state.player = CreateAudioMedia(path);
+         if (state.player == nullptr)
+            continue;
+         state.path = path;
+         state.volume = volume;
+         state.mainVolume = mainVolume;
+      }
+      if (state.volume != volume)
+      {
+         state.volume = volume;
+         state.player->SetVolume(static_cast<float>(volume) / 100.f);
+      }
+      if (state.mainVolume != mainVolume)
+      {
+         state.mainVolume = mainVolume;
+         state.player->SetMainVolume(mainVolume, m_player->m_playfieldVolume, m_player->m_hapticVolume);
+      }
+      if (state.paused)
+      {
+         state.player->Unpause();
+         state.paused = false;
       }
    }
 }
@@ -1958,6 +2113,13 @@ string FrontendUI::SubstituteText(const string &markdown, const TableCatalog::En
             value = selected != nullptr && selected->user.rating > 0 ? std::format("{}/10", selected->user.rating) : string();
          else if (key == "table-filename"s)
             value = selected != nullptr ? PathToUTF8(selected->tablePath.filename()) : string();
+         else if (key.starts_with("media:"s) || key.starts_with("no-media:"s))
+         {
+            const bool missingKey = key.starts_with("no-media:"s);
+            const string type = key.substr(missingKey ? std::size("no-media:") - 1 : std::size("media:") - 1);
+            const bool hasMedia = selected != nullptr && !type.empty() && selected->HasMedia(type);
+            value = hasMedia != missingKey ? type : string();
+         }
          else
             return false;
          return true;
@@ -2038,6 +2200,8 @@ void FrontendUI::UpdateTheme()
    for (size_t i = 0; i < m_themeLayout.elements.size(); i++)
       if (m_themeLayout.elements[i].type == FrontendTheme::Element::Type::Media)
          m_elementVisible[i] = (m_themeLayout.elements[i].media.startTriggers & FrontendTheme::TriggerShow) != 0;
+   m_elementAudio.clear();
+   m_elementAudio.resize(m_themeLayout.elements.size());
    m_panes.clear();
    m_panes.resize(m_themeLayout.elements.size());
    m_listScroll.clear();
@@ -2056,6 +2220,7 @@ void FrontendUI::MakeDefaultLayout()
       element.type = FrontendTheme::Element::Type::Media;
       element.media.themeFile = false;
       element.media.source = type;
+      element.showInAttract = true;
       element.media.autoRotate = type == TableCatalog::MediaType::Playfield;
       element.media.rect = { x, y, w, h };
       return element;
@@ -2067,6 +2232,7 @@ void FrontendUI::MakeDefaultLayout()
       element.media.themeFile = false;
       element.media.source = TableCatalog::MediaType::Backglass;
       element.media.fit = FrontendTheme::MediaElement::Fit::Cover;
+      element.showInAttract = true;
       element.media.blur = true;
       element.media.rect = { 0.f, 0.f, 1.f, 1.f };
       return element;
@@ -2135,6 +2301,8 @@ void FrontendUI::DrawThemedLayout(const TableCatalog::Entry *const selected)
    for (size_t i = 0; i < m_themeLayout.elements.size(); i++)
    {
       const FrontendTheme::Element &element = m_themeLayout.elements[i];
+      if (m_jukeboxActive && !element.showInAttract)
+         continue; // Attract mode visibility is explicit in the theme layout
       ImGui::PushID(static_cast<int>(i)); // Scopes the interaction ids of the element (wheel cells, list rows, text child)
       ImVec2 pos, size;
       switch (element.type)
@@ -2170,6 +2338,8 @@ void FrontendUI::DrawMediaElement(const size_t index, const TableCatalog::Entry 
    if (index < m_elementVisible.size() && !m_elementVisible[index])
       return; // Turned invisible by its navigation triggers: its decode sessions suspend, unrequested
    const std::filesystem::path want = ResolveMediaPath(media, selected, m_themeFolder);
+   if (!want.empty() && TableCatalog::IsAudioFile(want))
+      return;
    const bool cover = media.fit == FrontendTheme::MediaElement::Fit::Cover;
 
    if (!media.themeFile)
@@ -2214,6 +2384,7 @@ namespace
    struct FrontendMarkdownContext
    {
       FrontendUI *ui;
+      const TableCatalog::Entry *selected;
       const FrontendTheme::TextElement *element;
       ImFont *baseFont;
       float baseFontPx;
@@ -2321,6 +2492,57 @@ void FrontendUI::MarkdownFormatCallback(const ImGui::MarkdownFormatInfo &info, c
    ImGui::PopFont();
 }
 
+ImGui::MarkdownImageData FrontendUI::MarkdownImageCallback(ImGui::MarkdownLinkCallbackData data)
+{
+   FrontendMarkdownContext *const context = static_cast<FrontendMarkdownContext *>(data.userData);
+   if (!data.isImage || context == nullptr || context->ui == nullptr || context->ui->m_media == nullptr)
+      return ImGui::MarkdownImageData {};
+
+   const string url(data.link, data.linkLength);
+   FrontendTheme::MediaElement media;
+   if (url.starts_with("table-type:"s))
+   {
+      media.themeFile = false;
+      media.source = url.substr(std::size("table-type:") - 1);
+   }
+   else if (url.starts_with("theme-file:"s))
+   {
+      media.themeFile = true;
+      media.source = url.substr(std::size("theme-file:") - 1);
+   }
+   else
+      return ImGui::MarkdownImageData {};
+   if (media.source.empty())
+      return ImGui::MarkdownImageData {};
+
+   const std::filesystem::path path = ResolveMediaPath(media, context->selected, context->ui->m_themeFolder);
+   if (path.empty())
+      return ImGui::MarkdownImageData {};
+
+   const float contentWidth = std::max(1.f, ImGui::GetContentRegionAvail().x);
+   const ImGuiIO &io = ImGui::GetIO();
+   const unsigned int decodeSize = std::max(64u, UiToOutputPixels(contentWidth, io.DisplayFramebufferScale.x));
+   const std::shared_ptr<Sampler> sampler = context->ui->m_media->Get(path, decodeSize, decodeSize);
+   if (sampler == nullptr || sampler->GetWidth() == 0 || sampler->GetHeight() == 0)
+   {
+      // Images decode asynchronously. Reserve no artificial height (their aspect ratio drives the
+      // markdown flow once ready), but stay valid to avoid the markdown fallback text flashing up.
+      ImGui::MarkdownImageData loading {};
+      loading.isValid = true;
+      loading.size = ImVec2(contentWidth, 0.f);
+      loading.tint_col = ImVec4(1.f, 1.f, 1.f, 0.f);
+      return loading;
+   }
+
+   // Inline theme images fit the available text width, their height following the media aspect
+   // ratio and therefore pushing the subsequent markdown lines down dynamically.
+   const float height = contentWidth * static_cast<float>(sampler->GetHeight()) / static_cast<float>(sampler->GetWidth());
+   const float fade = std::clamp(static_cast<float>(FrontendTimeMs() - context->ui->m_media->GetReadyTime(path)) / 300.f, 0.f, 1.f);
+   ImGui::MarkdownImageData imageData { true, false, sampler, ImVec2(contentWidth, height) };
+   imageData.tint_col = ImVec4(1.f, 1.f, 1.f, fade);
+   return imageData;
+}
+
 void FrontendUI::DrawTextElement(const FrontendTheme::TextElement &element, const TableCatalog::Entry *const selected, const ImVec2 &pos, const ImVec2 &size)
 {
    const string text = SubstituteText(element.markdown, selected);
@@ -2358,11 +2580,11 @@ void FrontendUI::DrawTextElement(const FrontendTheme::TextElement &element, cons
    ImGui::BeginChild("##themeText", innerSize, ImGuiChildFlags_None,
       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
 
-   FrontendMarkdownContext context { this, &element, baseFont, fontPx, normalColor };
+   FrontendMarkdownContext context { this, selected, &element, baseFont, fontPx, normalColor };
    ImGui::MarkdownConfig config = m_liveUI.GetMarkdownConfig();
    config.userData = &context;
    config.formatCallback = MarkdownFormatCallback;
-   config.imageCallback = nullptr; // The shared image callback expects LiveUI as its user data
+   config.imageCallback = MarkdownImageCallback;
 
    ImGui::PushFont(baseFont, fontPx);
    ImGui::PushStyleColor(ImGuiCol_Text, normalColor);
@@ -2431,7 +2653,6 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
    for (const auto &point : element.band)
       if (point[2] > point[1])
          narrowestBand = std::min(narrowestBand, point[2] - point[1]);
-   const bool renderWheelImages = !m_jukeboxActive;
    const bool wheelInteractive = !m_liveUI.IsInGameUIOpened() && m_tableLoad == nullptr && !IsJukeboxInputSuppressed();
 
    m_wheelDragging = false;
@@ -2476,7 +2697,7 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
    // 2x supersampled on standard density displays; on HiDPI the framebuffer scale is the binding factor
    const float wheelScale = std::max(2.f, std::max(io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y));
    const unsigned int wheelDecodeSize = std::max(64u, UiToOutputPixels(wheelCellHeight, wheelScale));
-   if (!m_jukeboxActive && !m_themeWheelEmptyPath.empty())
+   if (!m_themeWheelEmptyPath.empty())
       if (const std::shared_ptr<Sampler> sampler = m_media->Get(m_themeWheelEmptyPath))
          m_themeWheelEmpty = sampler;
    drawList->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
@@ -2524,14 +2745,13 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
          };
 
          const TableCatalog::Entry &entry = *ViewEntry(index);
-         const std::filesystem::path mediaPath
-            = renderWheelImages && entry.HasMedia(TableCatalog::MediaType::Wheel) ? entry.GetMedia(TableCatalog::MediaType::Wheel) : std::filesystem::path {};
+         const std::filesystem::path mediaPath = entry.HasMedia(TableCatalog::MediaType::Wheel) ? entry.GetMedia(TableCatalog::MediaType::Wheel) : std::filesystem::path {};
          const std::shared_ptr<Sampler> image = mediaPath.empty() ? nullptr : m_media->Get(mediaPath, wheelDecodeSize, wheelDecodeSize);
          // The wheel art fades in once decoded; the shared wheel-empty placeholder carries the
          // table name for media-less entries and stands in until the art is fully faded in
          const float artAlpha = image != nullptr ? std::clamp(static_cast<float>(FrontendTimeMs() - m_media->GetReadyTime(mediaPath)) / 300.f, 0.f, 1.f) : 0.f;
          ImVec2 cellSize = fitCell(1.f);
-         const bool drawWheelEmpty = renderWheelImages && m_themeWheelEmpty != nullptr && (image == nullptr || artAlpha < 1.f);
+         const bool drawWheelEmpty = m_themeWheelEmpty != nullptr && (image == nullptr || artAlpha < 1.f);
          if (drawWheelEmpty)
          {
             cellSize = fitCell(static_cast<float>(m_themeWheelEmpty->GetWidth()) / static_cast<float>(m_themeWheelEmpty->GetHeight()));
@@ -2586,7 +2806,7 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
             for (size_t i = 0; i < wt.lines.size(); ++i, ty += fontSize)
                drawList->AddText(font, fontSize, ImVec2(cx - wt.widths[i] * titleScale * 0.5f, ty), col, wt.lines[i].c_str());
          }
-         else if (renderWheelImages && image == nullptr)
+         else if (image == nullptr)
          {
             const ImVec2 iconSize = ImGui::CalcTextSize(ICON_LC_IMAGE);
             drawList->AddText(ImVec2(cx - iconSize.x * 0.5f, cy - iconSize.y * 0.5f), IM_COL32(90, 90, 110, static_cast<int>(alpha * 200.f)), ICON_LC_IMAGE);
@@ -2624,7 +2844,7 @@ void FrontendUI::DrawWheelElement(const FrontendTheme::WheelElement &element, co
          continue; // already requested by the draw loop
       const int index = ((m_selected + k) % count + count) % count;
       const TableCatalog::Entry &e = *ViewEntry(index);
-      if (renderWheelImages && e.HasMedia(TableCatalog::MediaType::Wheel) && !TableCatalog::IsVideoFile(e.GetMedia(TableCatalog::MediaType::Wheel)))
+      if (e.HasMedia(TableCatalog::MediaType::Wheel) && !TableCatalog::IsVideoFile(e.GetMedia(TableCatalog::MediaType::Wheel)))
          m_media->Get(
             e.GetMedia(TableCatalog::MediaType::Wheel), wheelDecodeSize, wheelDecodeSize); // Videos open when the cell actually shows; animated images are classified by the decode worker
    }

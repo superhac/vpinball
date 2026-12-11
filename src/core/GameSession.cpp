@@ -192,8 +192,7 @@ void GameSession::ConfigureTableSession(Player &host, const bool isInitial)
 
    // Cabinet autofit, so that the loading screen already uses its view (window mode, which also decides the rotation).
    // Applied again after the script start (see below)
-   host.SetCabinetAutoFitMode(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitMode());
-   host.SetCabinetAutoFitPos(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitPos());
+   host.PerformAutoFit(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitMode(), host.m_ptable->GetSettings().GetPlayer_CabinetAutofitPos());
 
    host.m_backglassVolume = dequantizeUnsignedPercent(host.m_ptable->GetSettings().GetPlayer_MusicVolume());
    host.m_playfieldVolume = dequantizeUnsignedPercent(host.m_ptable->GetSettings().GetPlayer_SoundVolume());
@@ -373,15 +372,8 @@ void GameSession::InitializePhysics(Player &host, const bool isInitial)
    if (host.m_tblMirrorEnabled)
    {
       host.m_audioPlayer->SetMirrored(true);
-      int viewportWidth = host.m_playfieldWnd->GetWidth();
-      int viewportHeight = host.m_playfieldWnd->GetHeight();
-      if (const RenderTarget *const captureTarget = host.m_renderer->GetCapturePlayfieldTarget(); captureTarget != nullptr)
-      {
-         viewportWidth = captureTarget->GetWidth();
-         viewportHeight = captureTarget->GetHeight();
-      }
-      int rotation = (int)(host.m_ptable->GetViewSetup().GetRotation(host.m_renderer->m_stereo3D, viewportWidth, viewportHeight)) / 90;
-      host.m_renderer->SetFlip(rotation == 0 || rotation == 2 ? ModelViewProj::FLIPX : ModelViewProj::FLIPY);
+      const int orientation = host.m_renderer->GetPrimaryView()->GetOutputOrientation();
+      host.m_renderer->SetFlip(orientation == 0 || orientation == 2 ? ModelViewProj::FLIPX : ModelViewProj::FLIPY);
    }
    else
    {
@@ -541,8 +533,7 @@ void GameSession::CompleteSession(Player &host)
    host.SetPlayState(false);
 
    // Cabinet autofit again, as the script may change what is visible and taken into account (e.g. a VR cabinet model)
-   host.SetCabinetAutoFitMode(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitMode());
-   host.SetCabinetAutoFitPos(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitPos());
+   host.PerformAutoFit(host.m_ptable->GetSettings().GetPlayer_CabinetAutofitMode(), host.m_ptable->GetSettings().GetPlayer_CabinetAutofitPos());
    host.m_renderer->InvalidateLayout();
 
    // Initialize stereo rendering

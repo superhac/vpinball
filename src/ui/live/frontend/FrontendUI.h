@@ -23,6 +23,8 @@ class LiveUI;
 namespace ImGui
 {
 struct MarkdownFormatInfo;
+struct MarkdownImageData;
+struct MarkdownLinkCallbackData;
 }
 
 namespace VPX::InGameUI
@@ -186,6 +188,8 @@ private:
    // listing it as a start trigger become visible and restart their playback, the ones listing
    // it as a stop trigger turn invisible (their decode sessions suspend, being no longer requested)
    void FireNavTriggers(const uint8_t trigger);
+   void RestartThemeAudio(size_t index, const std::filesystem::path &path);
+   void UpdateThemeAudio();
    // A theme font resolved from its file name, loaded once (the size is applied dynamically at
    // draw time); nullptr for the default ImGui font or a font file that failed to load
    ImFont *GetThemeFont(const string &fontFile);
@@ -194,6 +198,8 @@ private:
    ImFont *ResolveTextFont(const string &fontFile, ImFont *fallback);
    // Markdown formatting applying the style overrides of the text element being rendered
    static void MarkdownFormatCallback(const ImGui::MarkdownFormatInfo &info, bool start);
+   // Markdown images of theme text elements, resolving table-type/theme-file image links
+   static ImGui::MarkdownImageData MarkdownImageCallback(ImGui::MarkdownLinkCallbackData data);
    // Expands the table information placeholders and conditional blocks of a text element's markdown
    string SubstituteText(const string &markdown, const TableCatalog::Entry *selected) const;
    vector<FrontendTheme::Entry> m_themes;
@@ -202,6 +208,16 @@ private:
    std::filesystem::path m_themeFolder; // Theme files are resolved inside this folder
    float m_themeAspect = 1.f; // Design canvas aspect ratio of the loaded layout
    vector<bool> m_elementVisible; // Trigger driven visibility of the media elements
+   struct ThemeAudioState
+   {
+      std::unique_ptr<VPX::SoundPlayer> player;
+      std::filesystem::path path;
+      bool paused = false;
+      int volume = -1;
+      float mainVolume = -1.f;
+   };
+   vector<ThemeAudioState> m_elementAudio;
+   bool m_themeAudioSuspended = false;
    std::unordered_map<string, ImFont *> m_themeFonts;
    std::unordered_map<size_t, float> m_listScroll; // Scroll offset in rows of the table list elements
    std::shared_ptr<Sampler> m_themeWheelEmpty; // Placeholder drawn in wheel cells without media
@@ -342,6 +358,7 @@ private:
    bool m_leftMagnaWasPressed = false;
    bool m_rightMagnaWasPressed = false;
    int m_wheelNavDir = 0; // Held wheel navigation direction, 0 when none
+   bool m_wheelNavResync = false;
    uint32_t m_wheelNavSince = 0; // Hold start of the current navigation direction
    bool m_wheelDragging = false; // A pointer drag is moving the wheel this frame (set by the drag surfaces)
    float m_wheelVel = 0.f; // Inertial scroll speed after a flick (entries/s), decays to a cell snap

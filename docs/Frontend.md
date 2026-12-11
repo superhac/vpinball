@@ -171,8 +171,10 @@ screen empty. Tables are visited through a shuffled order, so no table repeats b
 been shown. The order is kept in memory across jukebox entry/exit during one frontend session and is
 rebuilt when the catalog size changes; when re-entering after manual navigation, rotation continues
 after the currently selected table. The final jukebox selection is written back to `Frontend.LastTable`
-when the mode exits. The wheel cells are not rendered while the mode is active: no table wheel art,
-wheel-empty placeholder or title text is drawn, and wheel art is neither decoded nor prefetched.
+when the mode exits. While the mode is active, the theme layout is filtered through its explicit
+`attract` annotations: only elements authored with `attract: true` are drawn. The bundled themes show
+the table medias but hide their table informations, filename, wheel and wheel-guide overlay, so no wheel
+art is decoded or prefetched; a theme may keep its wheel visible by authoring `attract: true` on it.
 
 The first meaningful input while jukebox mode is active only exits the mode and does not perform its
 normal action. If `Frontend.JukeboxHideOverlays` is enabled, the theme overlay media and the bottom
@@ -215,17 +217,20 @@ The canvas is fit on the display height and center cropped on width. The documen
 elements:
   - type: media
     rect: [0.0, 0.0, 1.0, 1.0]
+    attract: true
     source: table-type:Backglass
     fit: cover
     blur: true
   - type: media
     rect: [0.382, 0.0, 0.236, 1.0]
+    attract: true
     source: table-type:Playfield
     rotation: auto
     start-trigger: show
     stop-trigger: none
   - type: text
     rect: [0.628, 0.081, 0.235, 0.631]
+    attract: false
     font: { file: myfont.ttf, size: 0.022 }
     color: [0.667, 0.667, 0.745, 0.902]
     background: [0.0, 0.0, 0.0, 0.45]
@@ -234,23 +239,33 @@ elements:
     markdown: "# {title}\n{manufacturer}{#year}{#manufacturer} {/manufacturer}({year}){/year}"
   - type: wheel
     rect: [0.0, 0.642, 1.0, 0.283]
+    attract: false
     band:
       - [0.0, 0.1, 0.9]
       - [0.5, 0.0, 1.0]
       - [1.0, 0.1, 0.9]
   - type: list
     rect: [0.3, 0.2, 0.4, 0.5]
+    attract: false
     font: 0.03
 ```
 
+All element types accept the optional boolean `attract` field. When jukebox attract mode is
+active, only elements authored with `attract: true` are drawn; elements omitting the field or setting
+it to `false` are hidden. Attract visibility is therefore explicit in the theme rather than implied by
+the element type: in particular, a wheel is hidden unless it opts in with `attract: true`. Themes without
+attract annotations draw no layout elements in jukebox mode.
+
 The element types are:
 
-- `media`: a still image, animated image or video drawn in its rectangle. Its fields are:
-  - `rect` (required): `[x, y, width, height]` in canvas fractions
+- `media`: a still image, animated image, video or sound. Visual medias are drawn in the element
+  rectangle; audio medias have no visual representation and may omit it. Its fields are:
+  - `rect` (required for visual medias): `[x, y, width, height]` in canvas fractions
   - `source` (required): `theme-file:filename` for a file of the theme folder, or
     `table-type:typename` for a media of the selected table. Any media type discovered by the
     table catalog may be referenced (`Playfield`, `Backglass`, `ScoreView`, `GameHelp`, `Wheel`,
-    or a custom type). The playfield media falls back to the backglass when the table has none
+    `Logo`, or a custom type); table audio files are cataloged under types whose names begin with
+    `Audio`. The playfield media falls back to the backglass when the table has none
   - `fit` (optional): `contain` (default) keeps the whole media visible, letterboxed and centered;
     `cover` fills the rectangle instead, cropping the overflow
   - `blur` (optional): `true` draws a GPU-blurred variant of the media, for backdrop effects
@@ -263,7 +278,16 @@ The element types are:
     being displayed), `none`, `nav-left`, `nav-right` (wheel navigation steps) and
     `nav-cat-left`, `nav-cat-right` (category jumps). Hidden until a start trigger fires,
     hidden again on a stop trigger; animated medias restart playing from their beginning when
-    a start trigger fires and freeze while hidden. The default is `show` / `none`
+    a start trigger fires and freeze while hidden. Audio medias likewise restart from their
+    beginning on each start trigger, pause while hidden, and play once rather than looping.
+    The default is `show` / `none`. A navigation sound effect is for example:
+
+    ```yaml
+    - type: media
+      source: theme-file:nav.ogg
+      start-trigger: [nav-left, nav-right]
+    ```
+
 - `text`: markdown text drawn in its rectangle, with `{placeholder}` substitution of table
   informations: `{title}`, `{manufacturer}`, `{year}`, `{description}`, `{authors}`, `{playcount}`, `{runtime}`,
   `{last-played}`, `{rating}` and `{table-filename}`. Strings holding blanks or `#` are double
@@ -288,9 +312,17 @@ The element types are:
   contents only when `year` has a value. Blocks may be nested, and putting the trailing `\n` inside
   a block removes the whole line when the value is missing. For this purpose, `year`, `playcount`
   and `rating` have no value when they are zero, and `runtime` has none when no play time was
-  recorded. Unknown normal placeholders are left unchanged, unknown conditional keys are treated
+  recorded. Media availability may also drive conditional blocks: `{#media:Logo}...{/media:Logo}`
+  is emitted when the selected table has a `Logo` media, `{#no-media:Logo}...{/no-media:Logo}` when
+  it does not. Unknown normal placeholders are left unchanged, unknown conditional keys are treated
   as having no value, and malformed conditional blocks are left unchanged. No automatic punctuation
   or whitespace cleanup is performed
+
+  Markdown images may reference theme or table media with `![label](theme-file:filename)` and
+  `![label](table-type:typename)`. They are scaled to the available text width, preserving their
+  aspect ratio: their height is part of the markdown flow and pushes the following lines down. For
+  example, `{#media:Logo}![Logo](table-type:Logo)\n{/media:Logo}` inserts the table logo only when
+  it exists
 - `wheel`: the table wheel, unframed media cells sliding along a band. The `band` is a sequence
   of `[x, y1, y2]` control points relative to the element rectangle with a bottom left origin
   (y up): for a cell at horizontal position x, y1/y2 are the lower/upper edges its height is
@@ -329,8 +361,12 @@ RGBA floats, so `[1, 1, 1, 0.5]` is translucent white. Text currently always ali
 of its padded rectangle; backgrounds are plain rectangles without rounding or borders.
 
 Media files accept the still image formats plus animated medias (videos like `.mp4`, animated
-images like `.apng`), which play on a loop like the table medias. When several aspect ratio
-variants exist, the frontend picks the nearest one, preferring the wider variant on ties.
+images like `.apng`), which play on a loop like the table medias. Audio files (`.mp3`, `.ogg`,
+`.opus`, `.wav` and `.flac`) are played through the backglass output at the configured table audio
+volume; playback starts when an active element resolves to a sound and restarts on each start
+trigger, without looping. The dedicated `(Audio)` and `(AudioLaunch)` table medias also keep their
+independent frontend playback behavior. When several aspect ratio variants exist, the frontend
+picks the nearest one, preferring the wider variant on ties.
 
 Themes are discovered as subfolders of:
 

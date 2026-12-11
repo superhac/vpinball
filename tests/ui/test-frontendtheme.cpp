@@ -111,16 +111,21 @@ TEST_CASE("FrontendTheme::ParseLayout bundled vertical carousel theme")
       buffer << stream.rdbuf();
       FrontendTheme::Layout layout;
       CHECK(FrontendTheme::ParseLayout(buffer.str(), layout));
-      bool hasVerticalWheel = false, hasPlayfield = false, hasDescription = false;
+      bool hasVerticalWheel = false, hasPlayfield = false, hasDescription = false, allMediaShownInAttract = true, allTextHiddenInAttract = true;
       for (const auto &element : layout.elements)
       {
-         hasVerticalWheel |= element.type == FrontendTheme::Element::Type::Wheel && element.wheel.vertical;
-         hasPlayfield |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.source == TableCatalog::MediaType::Playfield;
-         hasDescription |= element.type == FrontendTheme::Element::Type::Text && element.text.markdown.find("{description}"s) != string::npos;
+         hasVerticalWheel |= element.type == FrontendTheme::Element::Type::Wheel && element.wheel.vertical && !element.showInAttract;
+         hasPlayfield
+            |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.source == TableCatalog::MediaType::Playfield && element.showInAttract;
+         hasDescription |= element.type == FrontendTheme::Element::Type::Text && element.text.markdown.find("{description}"s) != string::npos && !element.showInAttract;
+         allMediaShownInAttract &= element.type != FrontendTheme::Element::Type::Media || element.showInAttract;
+         allTextHiddenInAttract &= element.type != FrontendTheme::Element::Type::Text || !element.showInAttract;
       }
       CHECK(hasVerticalWheel);
       CHECK(hasPlayfield);
       CHECK(hasDescription);
+      CHECK(allMediaShownInAttract);
+      CHECK(allTextHiddenInAttract);
    }
 }
 
@@ -132,6 +137,7 @@ TEST_CASE("FrontendTheme::ParseLayout elements")
                                               "elements:\n"
                                               "  - type: media # trailing comment\n"
                                               "    rect: [0, 0, 1, 1]\n"
+                                              "    attract: true\n"
                                               "    source: theme-file:underlay-21x9.webp\n"
                                               "  - type: media\n"
                                               "    rect: [0.01, 0.17, 0.98, 0.61]\n"
@@ -169,9 +175,11 @@ TEST_CASE("FrontendTheme::ParseLayout elements")
    CHECK(layout.elements[0].media.themeFile);
    CHECK(layout.elements[0].media.source == "underlay-21x9.webp"s);
    CHECK(layout.elements[0].media.rect.w == doctest::Approx(1.f));
+   CHECK(layout.elements[0].showInAttract);
    CHECK(layout.elements[0].media.startTriggers == FrontendTheme::TriggerShow);
    CHECK(layout.elements[0].media.stopTriggers == FrontendTheme::TriggerNone);
 
+   CHECK(!layout.elements[1].showInAttract); // Attract-mode visibility is opt-in
    const auto &pf = layout.elements[1].media;
    CHECK(!pf.themeFile);
    CHECK(pf.source == TableCatalog::MediaType::Playfield);
@@ -244,6 +252,29 @@ TEST_CASE("FrontendTheme::ParseLayout custom media type")
    CHECK(layout.elements[0].media.source == "CustomDisplay"s);
 }
 
+TEST_CASE("FrontendTheme::ParseLayout audio media")
+{
+   using VPX::Frontend::FrontendTheme;
+   FrontendTheme::Layout layout;
+   CHECK(FrontendTheme::ParseLayout("elements:\n"
+                                    "  - type: media\n"
+                                    "    source: theme-file:nav-left.ogg\n"
+                                    "    start-trigger: nav-left\n"
+                                    "  - type: media\n"
+                                    "    source: table-type:AudioEffect\n"
+                                    "    start-trigger: nav-right\n",
+      layout));
+   REQUIRE(layout.elements.size() == 2);
+   CHECK(layout.elements[0].media.themeFile);
+   CHECK(layout.elements[0].media.source == "nav-left.ogg"s);
+   CHECK(layout.elements[0].media.rect.w == doctest::Approx(0.f));
+   CHECK((layout.elements[0].media.startTriggers & FrontendTheme::TriggerNavLeft) != 0);
+   CHECK(!layout.elements[1].media.themeFile);
+   CHECK(layout.elements[1].media.source == "AudioEffect"s);
+   CHECK(layout.elements[1].media.rect.w == doctest::Approx(0.f));
+   CHECK((layout.elements[1].media.startTriggers & FrontendTheme::TriggerNavRight) != 0);
+}
+
 TEST_CASE("FrontendTheme::ParseLayout invalid elements are dropped")
 {
    using VPX::Frontend::FrontendTheme;
@@ -254,6 +285,8 @@ TEST_CASE("FrontendTheme::ParseLayout invalid elements are dropped")
                                               "  - type: media\n"
                                               "    rect: [0, 0, 1, 1]\n"
                                               "    source: table-type:\n" // Empty media type: dropped
+                                              "  - type: media\n"
+                                              "    source: table-type:Backglass\n" // No rectangle on a visual media: dropped
                                               "  - type: wheel\n"
                                               "    rect: [0, 0.8, 1, 0.15]\n"
                                               "    band: [[0, 0.1, 0.9]]\n" // A single control point: dropped
@@ -392,21 +425,38 @@ TEST_CASE("FrontendTheme::ParseLayout bundled theme")
    CHECK(layout.elements[0].media.source == TableCatalog::MediaType::Backglass);
    CHECK(layout.elements[0].media.fit == FrontendTheme::MediaElement::Fit::Cover);
    CHECK(layout.elements[0].media.blur);
-   bool hasWheel = false, hasPlayfield = false, hasStyledInfo = false, hasBlurredBackdrop = false;
+   bool hasWheel = false, hasPlayfield = false, hasStyledInfo = false, hasBlurredBackdrop = false, hasLogoTitle = false, hasTitleFallback = false, hasFilenameAfterWheel = false;
+   bool seenWheel = false;
+   int attractMedia = 0, attractText = 0, attractWheels = 0;
    for (const auto &element : layout.elements)
    {
-      hasWheel |= element.type == FrontendTheme::Element::Type::Wheel;
-      hasPlayfield |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.source == TableCatalog::MediaType::Playfield;
+      attractMedia += element.type == FrontendTheme::Element::Type::Media && element.showInAttract ? 1 : 0;
+      attractText += element.type == FrontendTheme::Element::Type::Text && element.showInAttract ? 1 : 0;
+      attractWheels += element.type == FrontendTheme::Element::Type::Wheel && element.showInAttract ? 1 : 0;
+      hasWheel |= element.type == FrontendTheme::Element::Type::Wheel && !element.showInAttract;
+      seenWheel |= element.type == FrontendTheme::Element::Type::Wheel;
+      hasPlayfield |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.source == TableCatalog::MediaType::Playfield && element.showInAttract;
       hasBlurredBackdrop |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.source == TableCatalog::MediaType::Backglass
          && element.media.fit == FrontendTheme::MediaElement::Fit::Cover && element.media.blur;
       if (element.type == FrontendTheme::Element::Type::Text)
-         hasStyledInfo
-            |= element.text.markdown.find("{#year}"s) != string::npos && element.text.color.has_value() && element.text.headings[0].scale.has_value() && !element.text.background.has_value();
+      {
+         hasStyledInfo |= element.text.markdown.find("{#year}"s) != string::npos && element.text.color.has_value() && element.text.headings[0].scale.has_value()
+            && !element.text.background.has_value() && !element.showInAttract;
+         hasTitleFallback |= element.text.markdown.find("{#no-media:Logo}# {title}\n{/no-media:Logo}"s) != string::npos;
+         hasLogoTitle |= element.text.markdown.find("{#media:Logo}![Logo](table-type:Logo)\n{/media:Logo}"s) != string::npos;
+         hasFilenameAfterWheel |= seenWheel && element.text.markdown == "{table-filename}"s && element.text.rect.y == doctest::Approx(0.94f) && !element.showInAttract;
+      }
    }
    CHECK(hasWheel);
    CHECK(hasPlayfield);
    CHECK(hasStyledInfo);
    CHECK(hasBlurredBackdrop);
+   CHECK(hasLogoTitle);
+   CHECK(hasTitleFallback);
+   CHECK(hasFilenameAfterWheel);
+   CHECK(attractMedia == 4); // Backdrop and three table medias
+   CHECK(attractText == 0); // Informations and filename stay interactive-only
+   CHECK(attractWheels == 0);
 }
 
 TEST_CASE("FrontendTheme::ParseLayout bundled cabinet theme")
@@ -425,8 +475,26 @@ TEST_CASE("FrontendTheme::ParseLayout bundled cabinet theme")
    REQUIRE(layout.elements[0].type == FrontendTheme::Element::Type::Media);
    CHECK(layout.elements[0].media.source == TableCatalog::MediaType::Playfield);
    CHECK(layout.elements[0].media.fit == FrontendTheme::MediaElement::Fit::Cover);
-   bool hasBlurredBackdrop = false;
+   bool hasBlurredBackdrop = false, hasLogoTitle = false, hasTitleFallback = false, hasFilename = false;
+   int attractMedia = 0, attractText = 0, attractWheels = 0;
    for (const auto &element : layout.elements)
+   {
+      attractMedia += element.type == FrontendTheme::Element::Type::Media && element.showInAttract ? 1 : 0;
+      attractText += element.type == FrontendTheme::Element::Type::Text && element.showInAttract ? 1 : 0;
+      attractWheels += element.type == FrontendTheme::Element::Type::Wheel && element.showInAttract ? 1 : 0;
       hasBlurredBackdrop |= element.type == FrontendTheme::Element::Type::Media && element.media.blur;
+      if (element.type == FrontendTheme::Element::Type::Text)
+      {
+         hasTitleFallback |= element.text.markdown.find("{#no-media:Logo}# {title}\n{/no-media:Logo}"s) != string::npos;
+         hasLogoTitle |= element.text.markdown.find("{#media:Logo}![Logo](table-type:Logo)\n{/media:Logo}"s) != string::npos && element.text.rect.h == doctest::Approx(0.66f);
+         hasFilename |= element.text.markdown == "{table-filename}"s && !element.showInAttract;
+      }
+   }
    CHECK(!hasBlurredBackdrop);
+   CHECK(hasLogoTitle);
+   CHECK(hasTitleFallback);
+   CHECK(hasFilename);
+   CHECK(attractMedia == 1); // Only the playfield remains; the overlay stays interactive-only
+   CHECK(attractText == 0); // Title and filename stay interactive-only
+   CHECK(attractWheels == 0);
 }
