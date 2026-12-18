@@ -295,7 +295,7 @@ void EditorChrome::RenderMenuBar()
          if (ImGui::MenuItem(ICON_LC_MOUSE_POINTER_2 " Edit Points", "Tab", false, editor.CanEnterPointEdit()))
             editor.EnterPointEditMode();
          if (editor.m_pointEditPart != nullptr)
-            CurveEditOp::RenderMenuItems(editor, true); // Point edit mode tools (bevel,...), labels aligned with the icon'd items
+            CurveEditOp::RenderMenuItems(editor, ImGui::CalcTextSize(ICON_LC_SAVE " ").x); // Point edit mode tools (bevel,...), labels aligned with the icon'd items
          ImGui::Separator();
          if (ImGui::BeginMenu(ICON_LC_CIRCLE_DOT " Set Origin"))
          {
@@ -363,6 +363,8 @@ void EditorChrome::RenderMenuBar()
          ImGui::Separator();
          if (ImGui::MenuItem(ICON_LC_SEARCH " Audit & Fix..."))
             editor.m_auditDialog.Show();
+         if (ImGui::MenuItem(ICON_LC_LIST " Element Table..."))
+            editor.m_elementTableDialog.Show();
          if (ImGui::MenuItem(ICON_LC_EYE " Inspect Renderer..."))
             editor.m_inspectionModal.Show();
          ImGui::EndMenu();
