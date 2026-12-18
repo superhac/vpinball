@@ -457,8 +457,8 @@ private:
       const float glassAmbientG, const float glassAmbientB, SegElementType type, const float* state, const float dispTintR, const float dispTintG, const float dispTintB,
       const float brightness, const float alpha, const float dispPadL, const float dispPadT, const float dispPadR, const float dispPadB, const float srcX, const float srcY, const float srcW,
       const float srcH);
-   RenderTarget* SetupAncillaryRenderTarget(
-      VPXWindowId window, const VPX::RenderOutput& output, RenderTarget* embedRT, int& outputX, int& outputY, int& outputW, int& outputH, bool& isOutputLinear);
+   RenderTarget* SetupAncillaryRenderTarget(VPXWindowId window, const VPX::RenderOutput& output, RenderTarget* embedRT, int& outputX, int& outputY, int& outputW, int& outputH,
+      bool& isOutputLinear, Matrix3D* outputTransform = nullptr);
    void ClearEmbeddedAncillaryWindow(VPXWindowId window, const VPX::RenderOutput& output, RenderTarget* embedRT);
    void DrawEmbeddedQuad(RenderTarget* outputRT, int x, int y, int w, int h, float r, float g, float b);
    void RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput& output, RenderTarget* embedRT, const vector<AncillaryRendererDef>& ancillaryWndRenderers);
@@ -535,6 +535,7 @@ private:
    {
       std::unique_ptr<Texture> sdf; // segment SDF texture (for magnified rendering)
       std::unique_ptr<Texture> cov; // prefiltered coverage (for minified rendering)
+      float haloGain = 1.f; // Glow normalization, see Renderer.cpp GetSegHaloGain
    };
    SegDisplayAtlas m_segDisplay[5][9];
    void GetSegSDF(SegDisplayAtlas& atlas, const char* const name) const;
@@ -542,14 +543,15 @@ private:
 public:
    vec4 m_segColor[8]; // Base seg color and brightness
    vec4 m_segUnlitColor[8]; // unlit color and back glow
+   float m_segColorFade[8]; // Alpha.ProfileNColorFade, see Renderer.cpp GetDisplayLevel
 
    // DMD rendering
-   bool m_dmdUseLegacyRenderer[7];
+   bool m_dmdUseLegacyRenderer = true; // DMD.Profile1Legacy: only the Legacy profile can use the legacy renderer, which ignores all profile settings
    // The legacy DMD renderer is the only one available outside of BGFX, whatever the profile setting says
    bool IsLegacyDMDRenderer(const int profile) const
    {
 #if defined(ENABLE_BGFX)
-      return m_dmdUseLegacyRenderer[profile];
+      return profile == 0 && m_dmdUseLegacyRenderer;
 #else
       return true;
 #endif
@@ -560,6 +562,7 @@ public:
    vec4 m_dmdDotColor[7]; // Base dot color and brightness
    vec4 m_dmdDotProperties[7]; // size, sharpness, rounding, back glow
    vec4 m_dmdUnlitDotColor[7]; // unlit color
+   float m_dmdColorFade[7]; // DMD.ProfileNColorFade, see Renderer.cpp GetDisplayLevel
 };
 
 // Tonemapping parameter helpers shared by the scene tonemapper (RenderView) and the ancillary window HDR output path (Renderer)

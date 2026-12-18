@@ -696,9 +696,9 @@ void RenderOutput::SetMode(const Settings& settings, OutputMode mode, bool allow
 #endif
    std::unique_ptr<Window> prevWindow;
    m_mode = (mode == OM_WINDOW && isSingleView) ? OM_EMBEDDED : mode;
-   // The frontend renders on the playfield window: embedded ancillary panes would
-   // overlay the wheel — only actual ancillary windows are kept for its media
-   if (m_mode == OM_EMBEDDED && g_pplayer != nullptr && g_pplayer->m_playMode == Player::PlayMode::Frontend)
+   // Ancillary outputs are playtime media: the editor renders the table being edited in the
+   // playfield window, without the media of a running game (they come back with playtests)
+   if (g_pplayer != nullptr && g_pplayer->m_playMode == Player::PlayMode::FullEdit)
       m_mode = OM_DISABLED;
    switch (m_mode)
    {

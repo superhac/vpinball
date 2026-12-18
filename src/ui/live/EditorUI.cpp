@@ -227,7 +227,7 @@ void EditorUI::Close()
    m_renderer->DisableStaticPrePass(false);
    m_renderer->SetShadeMode(Renderer::ShadeMode::Default);
    m_renderer->GetPrimaryView()->SetRenderScene(true); // The primary view renders the scene again once the editor areas are gone
-   if (!m_player->IsPlaying(false))
+   if (!m_player->IsPlaying())
       m_player->SetPlayState(true); // Resume the play session suspended while editing
 }
 
@@ -1024,12 +1024,13 @@ void EditorUI::RenderUI()
    // editor-level shortcuts must not fire (and the op's undo record stays the last one)
    const ViewportPane *const modalVp = GetTargetViewport();
    const bool transformModal = modalVp != nullptr && modalVp->m_op.op != 0;
-   // Ctrl+S must work while a widget (e.g. a slider) has keyboard focus; only a text input being edited takes precedence
-   if (m_fileOp == nullptr && !transformModal && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_S, false) && io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
+   const bool scriptEditing = m_scriptPanel.HasKeyboardFocus();
+   // Ctrl+S must work while a widget (e.g. a slider) has keyboard focus; only a text input being edited takes precedence.
+   // The script editor raises WantTextInput for IME but does not use Ctrl+S, so the save shortcut still applies there
+   if (m_fileOp == nullptr && !transformModal && (!io.WantTextInput || scriptEditing) && ImGui::IsKeyPressed(ImGuiKey_S, false) && io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
       SaveTable();
    // Ctrl+Space maximizes / restores the area under the mouse (Blender). Neither this nor Ctrl+F apply while the script code
-   // editor has the focus (it does not raise WantTextInput): there, they open autocomplete and find/replace
-   const bool scriptEditing = m_scriptPanel.HasKeyboardFocus();
+   // editor has the focus: there, they open autocomplete and find/replace
    if (m_fileOp == nullptr && !transformModal && !io.WantTextInput && !scriptEditing && ImGui::IsKeyPressed(ImGuiKey_Space, false) && io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
       ToggleMaximizeArea();
    // Ctrl+F focuses the search field of the outliner under the mouse (or the first hosted one)
@@ -1440,6 +1441,22 @@ void EditorUI::DeselectPartsInGroup(const PartGroup *group)
    if (m_selection.GetType() == Selection::S_EDITABLE && !IsPartSelected(m_selection.GetPart()))
       m_selection = m_multiSel.empty() ? Selection() : Selection(m_multiSel.back());
    OutlinerPanel::m_anchor.reset();
+}
+
+void EditorUI::SetPartsVisibilityInGroup(const PartGroup *group, const bool visible)
+{
+   bool changed = false;
+   for (const auto &uiPart : m_editables)
+   {
+      IEditable *const editable = uiPart->GetEditable();
+      if (editable->GetItemType() != eItemPartGroup && editable->IsChild(group) && editable->IsUIVisible(false) != visible)
+      {
+         editable->SetUIVisible(visible);
+         changed = true;
+      }
+   }
+   if (changed)
+      m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
 }
 
 bool EditorUI::CanMovePartToGroup(const IEditable *editable, const PartGroup *group)
@@ -3973,7 +3990,23 @@ void EditorUI::RenderSplitters()
    // Divider strips between the areas (Blender: drag to resize, right click for the area options). They are
    // small windows created after the panes, kept above them, and give way to any open popup
    const float dpi = m_liveUI.GetDPI();
-   const bool interactive = CanUseAreaTools() && m_areaModal == AreaModalKind::None && !m_areaDrag.active;
+   const ImVec2 mouse = ImGui::GetMousePos();
+   const ImGuiContext &g = *ImGui::GetCurrentContext();
+   bool overFloatingWindow = false;
+   for (int i = g.Windows.Size - 1; i >= 0; --i)
+   {
+      const ImGuiWindow *const window = g.Windows[i];
+      if (!window->WasActive || window->Hidden || window->RootWindow != window || (window->Flags & ImGuiWindowFlags_NoMouseInputs) != 0)
+         continue;
+      if (!window->OuterRectClipped.Contains(mouse))
+         continue;
+      const char *const windowName = window->Name;
+      if (strncmp(windowName, "##Split", 7) == 0 || strncmp(windowName, "##Corner", 8) == 0)
+         continue;
+      overFloatingWindow = strncmp(windowName, "##Pane", 6) != 0;
+      break;
+   }
+   const bool interactive = CanUseAreaTools() && m_areaModal == AreaModalKind::None && !m_areaDrag.active && !overFloatingWindow;
    const bool raiseNow = ShouldRaiseAreaWindows();
    // A seam line is drawn only between areas that are not the 3D view: the panes have no border of their own, while the
    // render fills the viewport area
@@ -3997,7 +4030,7 @@ void EditorUI::RenderSplitters()
       if (raiseNow)
          ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
       ImGui::InvisibleButton("##grab", ImVec2(s.grab.Width(), s.grab.Height()));
-      const bool hovered = ImGui::IsItemHovered() || m_splitDragNode == s.nodeId;
+      const bool hovered = (interactive && ImGui::IsItemHovered()) || m_splitDragNode == s.nodeId;
       if (hovered)
          ImGui::SetMouseCursor(s.axis == SplitAxis::Vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
       ImDrawList *const dl = ImGui::GetWindowDrawList();
@@ -4008,12 +4041,12 @@ void EditorUI::RenderSplitters()
          dl->AddLine(a, b, EditorTheme::Border, 1.f);
       if (hovered)
          dl->AddLine(a, b, EditorTheme::Accent, 2.f);
-      if (ImGui::IsItemActivated())
+      if (interactive && ImGui::IsItemActivated())
       {
          m_splitDragNode = s.nodeId;
          m_splitDragPos = s.pos;
       }
-      if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+      if (interactive && ImGui::IsItemClicked(ImGuiMouseButton_Right))
       {
          m_edgeMenuRequest = true;
          m_edgeMenuPos = ImGui::GetMousePos();
