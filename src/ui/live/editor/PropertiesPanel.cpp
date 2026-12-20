@@ -2186,9 +2186,11 @@ void PropertiesPanel::ApplyPendingImageActions()
       int failed = 0;
       for (Texture *tex : m_pendingImageExportSel)
       {
-         const std::filesystem::path file = (m_pendingImageExportSel.size() > 1)
+         std::filesystem::path file = (m_pendingImageExportSel.size() > 1)
             ? path.parent_path() / (m_exportUseNames ? (PathFromString(tex->m_name) += tex->GetFilePath().extension()) : tex->GetFilePath().filename())
             : path;
+         if (m_pendingImageExportSel.size() == 1 && file.extension().empty())
+            file += tex->GetFilePath().extension();
          if (!tex->SaveFile(file))
             failed++;
       }
@@ -2430,9 +2432,11 @@ void PropertiesPanel::ApplyPendingSoundActions()
       int failed = 0;
       for (VPX::Sound *sound : m_pendingSoundExportSel)
       {
-         const std::filesystem::path file = (m_pendingSoundExportSel.size() > 1)
+         std::filesystem::path file = (m_pendingSoundExportSel.size() > 1)
             ? path.parent_path() / (m_exportUseNames ? (PathFromString(sound->GetName()) += sound->GetImportPath().extension()) : sound->GetImportPath().filename())
             : path;
+         if (m_pendingSoundExportSel.size() == 1 && file.extension().empty())
+            file += sound->GetImportPath().extension();
          if (!table->ExportSound(sound, file))
             failed++;
       }
@@ -2612,9 +2616,11 @@ void PropertiesPanel::ApplyPendingMaterialActions()
    }
    if (m_pendingMaterialExport && !m_pendingMaterialExport->empty())
    {
-      const string file = *m_pendingMaterialExport;
+      std::filesystem::path file = PathFromUTF8(*m_pendingMaterialExport);
+      if (lowerCase(PathToUTF8(file.extension())) != ".mat"s)
+         file += ".mat";
       m_pendingMaterialExport = nullptr;
-      std::ofstream f(PathFromUTF8(file), std::ios::binary | std::ios::trunc);
+      std::ofstream f(file, std::ios::binary | std::ios::trunc);
       if (!f)
          m_actionStatus = "Failed to export materials"s;
       else
@@ -2646,7 +2652,7 @@ void PropertiesPanel::ApplyPendingMaterialActions()
             f.write(reinterpret_cast<const char *>(&pmat->m_fScatterAngle), sizeof(float));
          }
          m_pendingMaterialExportSel.clear();
-         g_settingsService.GetAppSettings().SetRecentDir_MaterialDir(PathToString(PathFromUTF8(file).parent_path()), false);
+         g_settingsService.GetAppSettings().SetRecentDir_MaterialDir(PathToString(file.parent_path()), false);
       }
    }
 }
