@@ -89,12 +89,6 @@ void PropertiesPanel::RenderPane(const AreaRect &rect, const int leafId)
    editor.RenderAreaTypeButton(leafId);
    ImGui::Separator();
 
-   // Results of the resource actions' asynchronous file dialogs, applied every frame whichever tab
-   // is shown: the pane that requested the action may not be the one rendered when it answers
-   ApplyPendingImageActions();
-   ApplyPendingSoundActions();
-   ApplyPendingMaterialActions();
-
    // Multi-edit only applies to uniform selections: all selected parts of the same type as the active one
    const bool uniformPartSel = editor.m_selection.GetType() == Selection::S_EDITABLE && editor.m_multiSel.size() > 1
       && std::ranges::all_of(editor.m_multiSel,
@@ -157,6 +151,8 @@ void PropertiesPanel::RenderPane(const AreaRect &rect, const int leafId)
          ImGui::SetItemTooltip("Collections");
       else if (tab.kind == PaneTab::Info)
          ImGui::SetItemTooltip("Table Info");
+      else if (tab.kind == PaneTab::Notes)
+         ImGui::SetItemTooltip("Table Notes");
       else
          ImGui::SetItemTooltip("%s: %s (%s)", TabKindName(tab.kind), tab.name.c_str(), tab.role.c_str());
       ImGui::PopStyleColor(4);
@@ -173,6 +169,7 @@ void PropertiesPanel::RenderPane(const AreaRect &rect, const int leafId)
    {
    case PaneTab::Item: RenderItemTab(props, uniformPartSel); break;
    case PaneTab::Info: RenderTableInfoTab(props); break;
+   case PaneTab::Notes: RenderTableNotesTab(props); break;
    case PaneTab::Collections:
       if (editor.IsInspectMode())
          WithStartupLiveTabs(props, [this, &props](bool isLive) { RenderCollectionsTab(props, isLive); });
@@ -218,9 +215,19 @@ void PropertiesPanel::RenderPane(const AreaRect &rect, const int leafId)
             [this, &props, activeTab](bool isLive)
             {
                RenderResourceTab(props, *activeTab);
-               if (isLive && activeTab->kind == PaneTab::Material && props.GetModifiedField() > 0)
-                  if (Material *const material = m_editor.m_table->GetMaterial(activeTab->name))
-                     m_editor.m_liveEditedMaterials.insert(material);
+               if (isLive && props.GetModifiedField() > 0)
+               {
+                  if (activeTab->kind == PaneTab::Material)
+                  {
+                     if (Material *const material = m_editor.m_table->GetMaterial(activeTab->name))
+                        m_editor.m_liveEditedMaterials.insert(material);
+                  }
+                  else if (activeTab->kind == PaneTab::RenderProbe)
+                  {
+                     if (RenderProbe *const probe = m_editor.m_table->GetRenderProbe(activeTab->name))
+                        m_editor.m_liveEditedRenderProbes.insert(probe);
+                  }
+               }
             });
       }
       else
@@ -234,8 +241,6 @@ void PropertiesPanel::RenderPane(const AreaRect &rect, const int leafId)
    }
    }
    ImGui::EndChild();
-
-   RenderPopups();
 
    ImGui::PopID();
    ImGui::End();
@@ -254,6 +259,7 @@ const char *PropertiesPanel::TabIcon(const PaneTab tab)
    case PaneTab::Sound: return ICON_LC_DISC;
    case PaneTab::Font: return ICON_LC_TYPE;
    case PaneTab::Info: return ICON_LC_INFO;
+   case PaneTab::Notes: return ICON_LC_SQUARE_TEXT;
    }
    return ICON_LC_TAG;
 }
@@ -268,6 +274,7 @@ const char *PropertiesPanel::TabKindName(const PaneTab tab)
    case PaneTab::Sound: return "Sound";
    case PaneTab::Font: return "Font";
    case PaneTab::Info: return "Table Info";
+   case PaneTab::Notes: return "Table Notes";
    default: return "Item";
    }
 }
@@ -282,6 +289,7 @@ vector<PropertiesPanel::UsedResource> PropertiesPanel::BuildTabs(const PropertyP
       if (m_editor.m_selection.GetType() == Selection::S_NONE || m_editor.m_table->IsLocked())
       {
          tabs.push_back({ PaneTab::Info, ""s, ""s });
+         tabs.push_back({ PaneTab::Notes, ""s, ""s });
          CollectTableResources(props.GetEditedPart<PinTable>(m_editor.m_table), tabs);
       }
       return tabs;
@@ -527,6 +535,8 @@ void PropertiesPanel::RenderItemTab(PropertyPane &props, const bool uniformPartS
             {
                if (editor.m_selection.GetType() == Selection::S_MATERIAL)
                   editor.m_liveEditedMaterials.insert(editor.m_selection.GetMaterial());
+               else if (editor.m_selection.GetType() == Selection::S_RENDERPROBE)
+                  editor.m_liveEditedRenderProbes.insert(editor.m_selection.GetProbe());
                else if (editor.m_selection.GetType() == Selection::S_EDITABLE)
                   editor.m_liveEditedParts.insert(editor.m_selection.GetPart()->GetEditable());
             }
@@ -872,6 +882,25 @@ void PropertiesPanel::RenderTableInfoTab(PropertyPane &props)
    PinTable *const displayed = props.GetEditedPart<PinTable>(m_editor.m_table);
    const bool customModified = TableInfoProperties(props);
    if (customModified || props.GetModifiedField() > 0)
+      displayed->SetNonUndoableDirty(SaveDirtyState::Dirty);
+}
+
+void PropertiesPanel::RenderTableNotesTab(PropertyPane &props)
+{
+   if (m_editor.IsInspectMode())
+      props.SetShowStartup(true);
+   PinTable *const displayed = props.GetEditedPart<PinTable>(m_editor.m_table);
+   if (props.BeginSection("Table Notes"s))
+   {
+      ImGui::BeginDisabled(displayed->IsLocked());
+      props.InputMultilineString<PinTable>(
+         m_editor.m_table, "Notes"s, //
+         [](const PinTable *table) { return table->GetNotesText(); }, //
+         [](PinTable *table, const string &v) { table->SetNotesText(v); }, 20, "Free-form notes about this table (authoring reminders, credits, modding instructions, ...)", true);
+      ImGui::EndDisabled();
+      props.EndSection();
+   }
+   if (props.GetModifiedField() > 0)
       displayed->SetNonUndoableDirty(SaveDirtyState::Dirty);
 }
 
@@ -1399,18 +1428,25 @@ void PropertiesPanel::CameraProperties(PropertyPane &props, ViewSetupID bgSet)
          vs, "View Mode"s, vector { "Legacy"s, "Camera"s, "Window"s }, //
          [](const ViewSetup *viewSetup) { return static_cast<int>(viewSetup->mMode); }, //
          [](ViewSetup *viewSetup, int v) { viewSetup->mMode = static_cast<ViewLayoutMode>(v); }, "How the view is computed: legacy fixed projection, camera parameters, or window mapping");
-      props.InputFloat<ViewSetup>(
-         vs, "Field of View"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mFOV; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mFOV = v; }, PropertyPane::Unit::Degree, 1);
-      props.InputFloat<ViewSetup>(
-         vs, "Layback"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mLayback; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mLayback = v; }, PropertyPane::Unit::Degree, 1, "Fake tilt of the table toward the viewer (legacy view only)");
-      props.InputFloat<ViewSetup>(
-         vs, "Look At"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mLookAt; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mLookAt = v; }, PropertyPane::Unit::None, 2, "Height along the table the camera is aimed at");
+      const bool isLegacy = vs->mMode == ViewLayoutMode::Legacy;
+      const bool isCamera = vs->mMode == ViewLayoutMode::Camera;
+      const bool isWindow = vs->mMode == ViewLayoutMode::Window;
+      if (!isWindow)
+         props.InputFloat<ViewSetup>(
+            vs, "Field of View"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mFOV; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mFOV = v; }, PropertyPane::Unit::Degree, 1);
+      if (isLegacy)
+         props.InputFloat<ViewSetup>(
+            vs, "Layback"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mLayback; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mLayback = v; }, PropertyPane::Unit::Degree, 1, "Fake tilt of the table toward the viewer (legacy view only)");
+      if (!isWindow)
+         props.InputFloat<ViewSetup>(
+            vs, "Look At"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mLookAt; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mLookAt = v; }, PropertyPane::Unit::None, 2,
+            isLegacy ? "View angle inclination against the playfield (0 is straight up)" : "Height along the table the camera is aimed at");
       props.InputFloat<ViewSetup>(
          vs, "X Offset"s, //
          [](const ViewSetup *viewSetup) { return viewSetup->mViewX; }, //
@@ -1427,14 +1463,28 @@ void PropertiesPanel::CameraProperties(PropertyPane &props, ViewSetupID bgSet)
          vs, "Rotation"s, //
          [](const ViewSetup *viewSetup) { return viewSetup->mViewportRotation; }, //
          [](ViewSetup *viewSetup, float v) { viewSetup->mViewportRotation = ViewSetup::NormalizeViewportRotation(v); }, PropertyPane::Unit::Degree, 0);
-      props.InputFloat<ViewSetup>(
-         vs, "View X Offset"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mViewHOfs; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mViewHOfs = v; }, PropertyPane::Unit::None, 1);
-      props.InputFloat<ViewSetup>(
-         vs, "View Y Offset"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mViewVOfs; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mViewVOfs = v; }, PropertyPane::Unit::None, 1);
+      if (isCamera || isWindow)
+      {
+         props.InputFloat<ViewSetup>(
+            vs, "View X Offset"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mViewHOfs; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mViewHOfs = v; }, PropertyPane::Unit::None, 1, "Horizontal frustum offset");
+         props.InputFloat<ViewSetup>(
+            vs, "View Y Offset"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mViewVOfs; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mViewVOfs = v; }, PropertyPane::Unit::None, 1, "Vertical frustum offset");
+      }
+      if (isWindow)
+      {
+         props.InputFloat<ViewSetup>(
+            vs, "Window Top Z"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mWindowTopZOfs; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mWindowTopZOfs = v; }, PropertyPane::Unit::VPLength, 1, "Z coordinate of the window upper border, relative to the playfield");
+         props.InputFloat<ViewSetup>(
+            vs, "Window Bottom Z"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mWindowBottomZOfs; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mWindowBottomZOfs = v; }, PropertyPane::Unit::VPLength, 1, "Z coordinate of the window lower border, relative to the playfield");
+      }
       props.InputFloat<ViewSetup>(
          vs, "X Scale"s, //
          [](const ViewSetup *viewSetup) { return viewSetup->mSceneScaleX; }, //
@@ -1443,10 +1493,11 @@ void PropertiesPanel::CameraProperties(PropertyPane &props, ViewSetupID bgSet)
          vs, "Y Scale"s, //
          [](const ViewSetup *viewSetup) { return viewSetup->mSceneScaleY; }, //
          [](ViewSetup *viewSetup, float v) { viewSetup->mSceneScaleY = v; }, PropertyPane::Unit::Percent, 3);
-      props.InputFloat<ViewSetup>(
-         vs, "Z Scale"s, //
-         [](const ViewSetup *viewSetup) { return viewSetup->mSceneScaleZ; }, //
-         [](ViewSetup *viewSetup, float v) { viewSetup->mSceneScaleZ = v; }, PropertyPane::Unit::Percent, 3);
+      if (!isWindow) // Window mode uses real world scale: its vertical scale is the horizontal one (uniform scaling)
+         props.InputFloat<ViewSetup>(
+            vs, "Z Scale"s, //
+            [](const ViewSetup *viewSetup) { return viewSetup->mSceneScaleZ; }, //
+            [](ViewSetup *viewSetup, float v) { viewSetup->mSceneScaleZ = v; }, PropertyPane::Unit::Percent, 3);
       props.EndSection();
    }
 }
@@ -1459,7 +1510,7 @@ void PropertiesPanel::ImageProperties(PropertyPane &props, Texture *texture)
    props.Header("Image"s, [texture]() { return texture->m_name; }, [texture](const string &v) { texture->m_name = v; });
 
    if (!m_inResourceTab) // The actions act on the editor's image selection, not on the pane's image
-      ImageActions(props);
+      editor.m_tableDataActions.RenderImageActions(props);
 
    ImTextureID image = editor.m_renderer->m_renderDevice->m_texMan.LoadTexture(texture, false);
    if (image)
@@ -1532,15 +1583,53 @@ void PropertiesPanel::RenderProbeProperties(PropertyPane &props, RenderProbe *pr
 {
    EditorUI &editor = m_editor;
    RenderProbe *editedProbe = props.GetEditedPart<RenderProbe>(probe);
-   props.Header("Render Probe"s, [editedProbe]() { return editedProbe->GetName(); }, [editedProbe](const string &v) { editedProbe->SetName(v); });
+   PinTable *const table = editor.m_table;
+   PinTable *const editedTable = (editedProbe == probe) ? table : table->m_liveBaseTable;
+   const bool isPlayfieldReflection = StrCompareNoCase(editedProbe->GetName(), RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME);
+   props.Header(
+      "Render Probe"s, [editedProbe]() { return editedProbe->GetName(); },
+      [editedTable, editedProbe](const string &v)
+      {
+         // The built-in probe is essential to playfield reflections: it must keep its well-known name
+         if (editedTable == nullptr || StrCompareNoCase(editedProbe->GetName(), RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME)
+            || StrCompareNoCase(v, RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME))
+            return;
+         editedTable->RenameRenderProbe(editedProbe, v);
+      },
+      isPlayfieldReflection);
+
+   ImGui::BeginDisabled(editor.m_table->m_liveBaseTable != nullptr);
+   if (!m_inResourceTab)
+      editor.m_tableDataActions.RenderRenderProbeActions(props, probe);
+   ImGui::EndDisabled();
 
    if (props.BeginSection("Visuals"s))
    {
+      ImGui::BeginDisabled(isPlayfieldReflection);
       props.Combo<RenderProbe>(
          probe, "Type"s, vector { "Reflection"s, "Refraction"s }, //
          [](const RenderProbe *probe) { return static_cast<int>(probe->GetType()); }, //
          [](RenderProbe *probe, int v) { probe->SetType(static_cast<RenderProbe::ProbeType>(v)); },
          "Reflection renders the scene mirrored on a plane; Refraction renders what is behind the surface");
+      ImGui::EndDisabled();
+      props.SliderInt<RenderProbe>(
+         probe, "Roughness"s, 0, 12, //
+         [](const RenderProbe *probe) { return probe->GetRoughness(); }, //
+         [](RenderProbe *probe, int v) { probe->SetRoughness(v); }, "Amount of blur applied to the probe render (0 = sharp, 12 = roughest)");
+      props.EndSection();
+   }
+
+   if (props.BeginSection("Reflection"s))
+   {
+      const bool isReflection = editedProbe->GetType() == RenderProbe::PLANE_REFLECTION;
+      ImGui::BeginDisabled(!isReflection);
+      props.Combo<RenderProbe>(
+         probe, "Max Quality"s, vector { "Disabled"s, "Balls Only"s, "Static Only"s, "Static & Balls"s, "Static & Unsynced Dynamic"s, "Dynamic"s }, //
+         [](const RenderProbe *probe) { return static_cast<int>(probe->GetReflectionMode()); }, //
+         [](RenderProbe *probe, int v) { probe->SetReflectionMode(static_cast<RenderProbe::ReflectionMode>(v)); },
+         "Limit the quality of reflections for better performance; Dynamic gives the best results at the highest cost");
+      ImGui::EndDisabled();
+      ImGui::BeginDisabled(!isReflection || isPlayfieldReflection);
       props.InputFloat3<RenderProbe>(
          probe, "Normal"s, //
          [](const RenderProbe *probe) { return probe->GetReflectionPlaneNormal(); }, //
@@ -1549,6 +1638,11 @@ void PropertiesPanel::RenderProbeProperties(PropertyPane &props, RenderProbe *pr
          probe, "Distance"s, //
          [](const RenderProbe *probe) { return probe->GetReflectionPlaneDistance(); }, //
          [](RenderProbe *probe, float v) { probe->SetReflectionPlaneDistance(v); }, PropertyPane::Unit::VPLength, 1, "Distance of the reflection plane along its normal");
+      props.Checkbox<RenderProbe>(
+         probe, "Disable Lightmap Reflection"s, //
+         [](const RenderProbe *probe) { return probe->GetReflectionNoLightmaps(); }, //
+         [](RenderProbe *probe, bool v) { probe->SetReflectionNoLightmaps(v); }, "Do not render lightmaps into this reflection probe");
+      ImGui::EndDisabled();
       props.EndSection();
    }
 
@@ -1587,7 +1681,7 @@ void PropertiesPanel::MaterialProperties(PropertyPane &props, Material *material
 
    ImGui::BeginDisabled(m_editor.m_table->m_liveBaseTable != nullptr); // Material list actions are not supported in inspection mode
    if (!m_inResourceTab) // The actions act on the editor's material selection, not on the pane's material
-      MaterialActions(props);
+      m_editor.m_tableDataActions.RenderMaterialActions(props);
    ImGui::EndDisabled();
 
    if (props.BeginSection("Visuals"s))
@@ -1715,7 +1809,7 @@ void PropertiesPanel::SoundProperties(PropertyPane &props, VPX::Sound *sound)
 
    ImGui::BeginDisabled(editor.m_table->m_liveBaseTable != nullptr); // Sound list actions are not supported in inspection mode as sounds are shared
    if (!m_inResourceTab) // The actions act on the editor's sound selection, not on the pane's sound
-      SoundActions(props);
+      editor.m_tableDataActions.RenderSoundActions(props);
    ImGui::EndDisabled();
 
    ImGui::BeginDisabled(audioPlayer == nullptr);
@@ -1851,54 +1945,7 @@ void PropertiesPanel::CollectionProperties(PropertyPane &props, Collection *coll
    // Actions on the table's collection list are only available when editing the base table
    // (the inspected table is a live copy whose changes would be lost when the play session ends)
    ImGui::BeginDisabled(table->m_liveBaseTable != nullptr);
-   if (props.BeginSection("Actions"s))
-   {
-      if (ImGui::Button("New"))
-         editor.CreateCollection(false);
-      ImGui::SameLine();
-      const auto &collections = table->GetCollections();
-      int colIndex = -1;
-      for (size_t i = 0; i < collections.size(); i++)
-         if (collections[i] == collection)
-            colIndex = static_cast<int>(i);
-      ImGui::BeginDisabled(colIndex <= 0);
-      if (ImGui::Button("Move Up"))
-      {
-         table->MoveCollectionUp(collections[colIndex]);
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      ImGui::EndDisabled();
-      if (ImGui::IsItemHovered())
-         ImGui::SetTooltip("Move the collection up in the table's collection list");
-      ImGui::SameLine();
-      ImGui::BeginDisabled(colIndex < 0 || colIndex >= static_cast<int>(collections.size()) - 1);
-      if (ImGui::Button("Move Down"))
-      {
-         table->MoveCollectionDown(collections[colIndex]);
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      ImGui::EndDisabled();
-      if (ImGui::IsItemHovered())
-         ImGui::SetTooltip("Move the collection down in the table's collection list");
-      ImGui::SameLine();
-      if (ImGui::Button("Delete"))
-      {
-         RequestConfirm("Delete the selected collection?"s,
-            [this, collection]()
-            {
-               EditorUI &editor = m_editor;
-               for (CComObject<Collection> *const col : editor.m_table->GetCollections())
-                  if (col == collection)
-                  {
-                     editor.m_table->RemoveCollection(col);
-                     break;
-                  }
-               editor.m_selection = Selection();
-               editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-      props.EndSection();
-   }
+   editor.m_tableDataActions.RenderCollectionActions(props, collection);
    ImGui::EndDisabled();
 
    if (props.BeginSection("Options"s))
@@ -2022,15 +2069,6 @@ void PropertiesPanel::CollectionProperties(PropertyPane &props, Collection *coll
    }
 }
 
-void PropertiesPanel::RequestConfirm(const string &message, const std::function<void()> &action)
-{
-   m_confirmMessage = message;
-   m_confirmAction = action;
-   // Opened by RenderPopups: popup IDs depend on the ID stack, and requests come from the pane's scrolled
-   // content child while the popup belongs to the pane window
-   m_confirmRequested = true;
-}
-
 void PropertiesPanel::UsersSection(PropertyPane &props, const vector<WhereUsedInfo> &whereUsed)
 {
    EditorUI &editor = m_editor;
@@ -2058,704 +2096,6 @@ void PropertiesPanel::UsersSection(PropertyPane &props, const vector<WhereUsedIn
             type = LocalString(EditableRegistry::GetTypeNameStringID(editable->GetItemType())).m_szbuffer;
          ImGui::TextDisabled("[%s - %s]", type.c_str(), where.whereUsedPropertyName.c_str());
       }
-      props.EndSection();
-   }
-}
-
-void PropertiesPanel::RenderPopups()
-{
-   // Confirmation popup for destructive resource actions (opened here, in the ID scope of BeginPopupModal)
-   if (m_confirmRequested)
-   {
-      ImGui::OpenPopup("Confirm Action");
-      m_confirmRequested = false;
-   }
-   if (const MenuPopupPadding menuPad; ImGui::BeginPopupModal("Confirm Action", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-   {
-      ImGui::TextWrapped("%s", m_confirmMessage.c_str());
-      ImGui::Separator();
-      if (ImGui::Button("OK"))
-      {
-         if (m_confirmAction)
-            m_confirmAction();
-         m_confirmAction = nullptr;
-         ImGui::CloseCurrentPopup();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("Cancel"))
-      {
-         m_confirmAction = nullptr;
-         ImGui::CloseCurrentPopup();
-      }
-      ImGui::EndPopup();
-   }
-}
-
-// Replaces 'old' by the image loaded from 'path', keeping 'old's name. When the file holds the
-// very same content, 'old' is kept and returned; when it fails to load, nullptr is returned.
-// 'dup' is set to another table image with the same content, when there is one.
-static Texture *ReimportImageFile(PinTable *table, Texture *const old, const std::filesystem::path &path, Texture **dup = nullptr)
-{
-   if (dup != nullptr)
-      *dup = nullptr;
-   Texture *const image = Texture::CreateFromFile(path);
-   if (image == nullptr)
-      return nullptr;
-   if (dup != nullptr && !image->HasSameContent(*old))
-      *dup = table->FindImageByContent(image);
-   image->m_name = old->m_name;
-   return table->ReImportImage(old, image);
-}
-
-// Update the selection when a reimport replaced an image (the old object is deleted)
-void PropertiesPanel::ReplaceImageInSelection(Texture *oldImage, Texture *newImage)
-{
-   EditorUI &editor = m_editor;
-   std::replace(editor.m_multiSelImages.begin(), editor.m_multiSelImages.end(), oldImage, newImage);
-   if (editor.m_selection == Selection(oldImage))
-      editor.m_selection = (newImage != nullptr) ? Selection(newImage) : Selection();
-   if (editor.m_outlinerImageAnchor == oldImage)
-      editor.m_outlinerImageAnchor = newImage;
-}
-
-void PropertiesPanel::ApplyPendingImageActions()
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<Texture *> &sel = editor.m_multiSelImages;
-
-   if (m_pendingImageImport && !m_pendingImageImport->empty())
-   {
-      vector<Texture *> imported;
-      int reused = 0;
-      for (const string &file : *m_pendingImageImport)
-         if (Texture *const loaded = Texture::CreateFromFile(PathFromUTF8(file)))
-         {
-            Texture *const tex = table->ImportImage(loaded);
-            reused += (tex != loaded) ? 1 : 0; // A file identical to an existing image is not imported again: the existing image is used
-            imported.push_back(tex);
-         }
-      g_settingsService.GetAppSettings().SetRecentDir_ImageDir(PathToString(PathFromUTF8(m_pendingImageImport->front()).parent_path()), false);
-      m_pendingImageImport = nullptr;
-      if (reused > 0)
-         m_editor.m_liveUI.PushNotification(std::to_string(reused) + " file(s) were already in the table: the existing image(s) were used"s, 8000);
-      if (!imported.empty())
-      {
-         sel = imported;
-         editor.m_selection = Selection(imported.back());
-         editor.m_outlinerImageAnchor = imported.back();
-         if (reused < static_cast<int>(imported.size()))
-            table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      else
-         m_actionStatus = "Failed to import the selected file(s)"s;
-   }
-   if (m_pendingImageReimport && !m_pendingImageReimport->empty())
-   {
-      const string file = *m_pendingImageReimport;
-      m_pendingImageReimport = nullptr;
-      Texture *const old = m_pendingImageReimportTarget;
-      m_pendingImageReimportTarget = nullptr;
-      if (old != nullptr)
-      {
-         // ReimportImageFile replaces and deletes the old image, unless the file content is unchanged
-         Texture *dup = nullptr;
-         Texture *const tex = ReimportImageFile(table, old, PathFromUTF8(file), &dup);
-         if (tex == nullptr)
-            m_actionStatus = "Failed to reimport '"s + file + '\'';
-         else
-         {
-            if (tex != old)
-            {
-               ReplaceImageInSelection(old, tex);
-               table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            }
-            else
-               m_editor.m_liveUI.PushNotification("'"s + old->m_name + "' is already up to date"s, 8000);
-            if (dup != nullptr)
-               m_editor.m_liveUI.PushNotification("'"s + tex->m_name + "' is now a duplicate of image '"s + dup->m_name + "'"s, 8000);
-         }
-         g_settingsService.GetAppSettings().SetRecentDir_ImageDir(PathToString(PathFromUTF8(file).parent_path()), false);
-      }
-   }
-   if (m_pendingImageExport && !m_pendingImageExport->empty())
-   {
-      const std::filesystem::path path = PathFromUTF8(*m_pendingImageExport);
-      m_pendingImageExport = nullptr;
-      // Like the Win32 dialog: with multiple selected images, only the folder of the picked file is used
-      int failed = 0;
-      for (Texture *tex : m_pendingImageExportSel)
-      {
-         std::filesystem::path file = (m_pendingImageExportSel.size() > 1)
-            ? path.parent_path() / (m_exportUseNames ? (PathFromString(tex->m_name) += tex->GetFilePath().extension()) : tex->GetFilePath().filename())
-            : path;
-         if (m_pendingImageExportSel.size() == 1 && file.extension().empty())
-            file += tex->GetFilePath().extension();
-         if (!tex->SaveFile(file))
-            failed++;
-      }
-      m_pendingImageExportSel.clear();
-      if (failed > 0)
-         m_actionStatus = "Failed to export "s + std::to_string(failed) + " image(s)"s;
-      g_settingsService.GetAppSettings().SetRecentDir_ImageDir(PathToString(path.parent_path()), false);
-   }
-}
-
-void PropertiesPanel::ImageActions(PropertyPane &props)
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<Texture *> &sel = editor.m_multiSelImages;
-
-   if (props.BeginSection("Actions"s))
-   {
-      const bool canImport = editor.m_player->m_playfieldWnd != nullptr;
-      ImGui::BeginDisabled(!canImport);
-      if (ImGui::Button("Import"))
-      {
-         m_pendingImageImport = std::make_shared<vector<string>>();
-         const SDL_DialogFileFilter filters[] = { { "Image Files", "bmp;jpg;jpeg;png;tga;webp;exr;hdr" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_ImageDir())); // SDL expects UTF-8
-         ShowOpenFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<vector<string>> *>(userdata);
-               if (filelist != nullptr)
-                  for (int i = 0; filelist[i] != nullptr; i++)
-                     (**res).push_back(filelist[i]);
-               delete res;
-            },
-            new std::shared_ptr<vector<string>>(m_pendingImageImport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str(), true);
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty() || !canImport);
-      if (ImGui::Button("Export"))
-      {
-         m_pendingImageExportSel = sel;
-         m_pendingImageExport = std::make_shared<string>();
-         const SDL_DialogFileFilter filters[] = { { "Image Files", "bmp;jpg;jpeg;png;tga;webp;exr;hdr" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_ImageDir())); // SDL expects UTF-8
-         ShowSaveFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-               if (filelist != nullptr && filelist[0] != nullptr)
-                  **res = filelist[0];
-               delete res;
-            },
-            new std::shared_ptr<string>(m_pendingImageExport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str());
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty());
-      if (ImGui::Button("Delete"))
-      {
-         RequestConfirm("Delete the selected image(s)?"s,
-            [this]()
-            {
-               EditorUI &editor = m_editor;
-               for (Texture *const tex : editor.m_multiSelImages)
-                  editor.m_table->RemoveImage(tex);
-               editor.m_multiSelImages.clear();
-               editor.m_outlinerImageAnchor = nullptr;
-               editor.m_selection = Selection();
-               editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-      ImGui::EndDisabled();
-
-      // --
-
-      ImGui::BeginDisabled(sel.empty());
-
-      if (ImGui::Button("Reimport"))
-      {
-         RequestConfirm("Reimport the selected image(s) using their existing file path(s)?"s,
-            [this]()
-            {
-               EditorUI &editor = m_editor;
-               const vector<Texture *> sel = editor.m_multiSelImages;
-               int missing = 0, unchanged = 0, replaced = 0, duplicated = 0;
-               for (Texture *const old : sel)
-                  if (!std::filesystem::exists(old->GetFilePath()))
-                     missing++;
-                  else
-                  {
-                     Texture *dup = nullptr;
-                     if (Texture *const tex = ReimportImageFile(m_editor.m_table, old, old->GetFilePath(), &dup)) // On failure, the old image is kept
-                     {
-                        if (tex != old)
-                        {
-                           ReplaceImageInSelection(old, tex);
-                           replaced++;
-                           if (dup != nullptr)
-                              duplicated++;
-                        }
-                        else
-                           unchanged++;
-                     }
-                     else
-                        missing++;
-                  }
-               if (missing > 0)
-                  m_actionStatus = std::to_string(missing) + " file(s) not found or failed to load";
-               else if (unchanged > 0)
-                  m_actionStatus = std::to_string(unchanged) + " image(s) already up to date"s;
-               if (duplicated > 0)
-                  m_editor.m_liveUI.PushNotification(std::to_string(duplicated) + " image(s) are now duplicates of existing images"s, 8000);
-               if (replaced > 0)
-                  m_editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.size() != 1);
-      if (ImGui::Button("Reimport From"))
-      {
-         RequestConfirm("Reimport the selected image using a different file path?"s,
-            [this]()
-            {
-               if (m_editor.m_player->m_playfieldWnd == nullptr)
-                  return;
-               m_pendingImageReimportTarget = m_editor.m_multiSelImages.empty() ? nullptr : m_editor.m_multiSelImages.back();
-               m_pendingImageReimport = std::make_shared<string>();
-               const SDL_DialogFileFilter filters[] = { { "Image Files", "bmp;jpg;jpeg;png;tga;webp;exr;hdr" } };
-               const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_ImageDir())); // SDL expects UTF-8
-               ShowOpenFileDialog(
-                  [](void *userdata, const char *const *filelist, int filter)
-                  {
-                     auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-                     if (filelist != nullptr && filelist[0] != nullptr)
-                        **res = filelist[0];
-                     delete res;
-                  },
-                  new std::shared_ptr<string>(m_pendingImageReimport), //
-                  m_editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str(), false);
-            });
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(table->m_vimage.empty());
-      if (ImGui::Button("Reimport All"))
-      {
-         const vector<Texture *> all = table->m_vimage;
-         int missing = 0, unchanged = 0, replaced = 0, duplicated = 0;
-         for (Texture *const old : all)
-            if (!std::filesystem::exists(old->GetFilePath()))
-               missing++;
-            else
-            {
-               Texture *dup = nullptr;
-               if (Texture *const tex = ReimportImageFile(table, old, old->GetFilePath(), &dup)) // On failure, the old image is kept
-               {
-                  if (tex != old)
-                  {
-                     ReplaceImageInSelection(old, tex);
-                     replaced++;
-                     if (dup != nullptr)
-                        duplicated++;
-                  }
-                  else
-                     unchanged++;
-               }
-               else
-                  missing++;
-            }
-         if (missing > 0)
-            m_actionStatus = std::to_string(missing) + " file(s) not found or failed to load";
-         else if (unchanged > 0)
-            m_actionStatus = std::to_string(unchanged) + " image(s) already up to date"s;
-         if (duplicated > 0)
-            m_editor.m_liveUI.PushNotification(std::to_string(duplicated) + " image(s) are now duplicates of existing images"s, 8000);
-         if (replaced > 0)
-            table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      ImGui::EndDisabled();
-
-      ImGui::EndDisabled();
-
-      // --
-      ImGui::Checkbox("Use names on export", &m_exportUseNames);
-      if (!m_actionStatus.empty())
-         ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f), "%s", m_actionStatus.c_str());
-      props.EndSection();
-   }
-}
-
-void PropertiesPanel::ApplyPendingSoundActions()
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<VPX::Sound *> &sel = editor.m_multiSelSounds;
-
-   if (m_pendingSoundImport && !m_pendingSoundImport->empty())
-   {
-      vector<VPX::Sound *> imported;
-      for (const string &file : *m_pendingSoundImport)
-         if (VPX::Sound *const sound = table->ImportSound(PathFromUTF8(file)))
-            imported.push_back(sound);
-      g_settingsService.GetAppSettings().SetRecentDir_SoundDir(PathToString(PathFromUTF8(m_pendingSoundImport->front()).parent_path()), false);
-      m_pendingSoundImport = nullptr;
-      if (!imported.empty())
-      {
-         sel = imported;
-         editor.m_selection = Selection(imported.back());
-         editor.m_outlinerSoundAnchor = imported.back();
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      else
-         m_actionStatus = "Failed to import the selected file(s)"s;
-   }
-   if (m_pendingSoundReimport && !m_pendingSoundReimport->empty())
-   {
-      const string file = *m_pendingSoundReimport;
-      m_pendingSoundReimport = nullptr;
-      if (m_pendingSoundReimportTarget != nullptr)
-      {
-         table->ReImportSound(m_pendingSoundReimportTarget, PathFromUTF8(file));
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      m_pendingSoundReimportTarget = nullptr;
-      g_settingsService.GetAppSettings().SetRecentDir_SoundDir(PathToString(PathFromUTF8(file).parent_path()), false);
-   }
-   if (m_pendingSoundExport && !m_pendingSoundExport->empty())
-   {
-      const std::filesystem::path path = PathFromUTF8(*m_pendingSoundExport);
-      m_pendingSoundExport = nullptr;
-      // Like the Win32 dialog: with multiple selected sounds, only the folder of the picked file is used
-      int failed = 0;
-      for (VPX::Sound *sound : m_pendingSoundExportSel)
-      {
-         std::filesystem::path file = (m_pendingSoundExportSel.size() > 1)
-            ? path.parent_path() / (m_exportUseNames ? (PathFromString(sound->GetName()) += sound->GetImportPath().extension()) : sound->GetImportPath().filename())
-            : path;
-         if (m_pendingSoundExportSel.size() == 1 && file.extension().empty())
-            file += sound->GetImportPath().extension();
-         if (!table->ExportSound(sound, file))
-            failed++;
-      }
-      m_pendingSoundExportSel.clear();
-      if (failed > 0)
-         m_actionStatus = "Failed to export "s + std::to_string(failed) + " sound(s)"s;
-      g_settingsService.GetAppSettings().SetRecentDir_SoundDir(PathToString(path.parent_path()), false);
-   }
-}
-
-void PropertiesPanel::SoundActions(PropertyPane &props)
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<VPX::Sound *> &sel = editor.m_multiSelSounds;
-
-   if (props.BeginSection("Actions"s))
-   {
-      const bool canImport = editor.m_player->m_playfieldWnd != nullptr;
-      ImGui::BeginDisabled(!canImport);
-      if (ImGui::Button("Import"))
-      {
-         m_pendingSoundImport = std::make_shared<vector<string>>();
-         const SDL_DialogFileFilter filters[] = { { "Sound Files", "wav;ogg;opus;mp3;flac" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_SoundDir())); // SDL expects UTF-8
-         ShowOpenFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<vector<string>> *>(userdata);
-               if (filelist != nullptr)
-                  for (int i = 0; filelist[i] != nullptr; i++)
-                     (**res).push_back(filelist[i]);
-               delete res;
-            },
-            new std::shared_ptr<vector<string>>(m_pendingSoundImport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str(), true);
-      }
-      ImGui::EndDisabled();
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty());
-      if (ImGui::Button("Reimport"))
-      {
-         RequestConfirm("Reimport the selected sound(s) using their existing file path(s)?"s,
-            [this]()
-            {
-               int missing = 0;
-               for (VPX::Sound *const sound : m_editor.m_multiSelSounds)
-                  if (std::filesystem::exists(sound->GetImportPath()))
-                     m_editor.m_table->ReImportSound(sound, sound->GetImportPath());
-                  else
-                     missing++;
-               if (missing > 0)
-                  m_actionStatus = std::to_string(missing) + " file(s) not found"s;
-               m_editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-      ImGui::EndDisabled();
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.size() != 1);
-      if (ImGui::Button("Reimport From"))
-      {
-         RequestConfirm("Reimport the selected sound using a different file path?"s,
-            [this]()
-            {
-               if (m_editor.m_player->m_playfieldWnd == nullptr)
-                  return;
-               m_pendingSoundReimportTarget = m_editor.m_multiSelSounds.empty() ? nullptr : m_editor.m_multiSelSounds.back();
-               m_pendingSoundReimport = std::make_shared<string>();
-               const SDL_DialogFileFilter filters[] = { { "Sound Files", "wav;ogg;opus;mp3;flac" } };
-               const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_SoundDir())); // SDL expects UTF-8
-               ShowOpenFileDialog(
-                  [](void *userdata, const char *const *filelist, int filter)
-                  {
-                     auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-                     if (filelist != nullptr && filelist[0] != nullptr)
-                        **res = filelist[0];
-                     delete res;
-                  },
-                  new std::shared_ptr<string>(m_pendingSoundReimport), //
-                  m_editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str(), false);
-            });
-      }
-      ImGui::EndDisabled();
-
-      ImGui::BeginDisabled(sel.empty() || !canImport);
-      if (ImGui::Button("Export"))
-      {
-         m_pendingSoundExportSel = sel;
-         m_pendingSoundExport = std::make_shared<string>();
-         const SDL_DialogFileFilter filters[] = { { "Sound Files", "wav;ogg;opus;mp3;flac" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_SoundDir())); // SDL expects UTF-8
-         ShowSaveFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-               if (filelist != nullptr && filelist[0] != nullptr)
-                  **res = filelist[0];
-               delete res;
-            },
-            new std::shared_ptr<string>(m_pendingSoundExport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str());
-      }
-      ImGui::EndDisabled();
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty());
-      if (ImGui::Button("Toggle Table/Backglass"))
-      {
-         for (VPX::Sound *const sound : sel)
-            sound->SetOutputTarget((sound->GetOutputTarget() != VPX::SNDOUT_BACKGLASS) ? VPX::SNDOUT_BACKGLASS : VPX::SNDOUT_TABLE);
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("Delete"))
-      {
-         RequestConfirm("Delete the selected sound(s)?"s,
-            [this]()
-            {
-               EditorUI &editor = m_editor;
-               for (VPX::Sound *const sound : editor.m_multiSelSounds)
-                  editor.m_table->RemoveSound(sound);
-               editor.m_multiSelSounds.clear();
-               editor.m_outlinerSoundAnchor = nullptr;
-               editor.m_selection = Selection();
-               editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-      ImGui::EndDisabled();
-
-      ImGui::Checkbox("Use names on export", &m_exportUseNames);
-      if (!m_actionStatus.empty())
-         ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f), "%s", m_actionStatus.c_str());
-      props.EndSection();
-   }
-}
-
-void PropertiesPanel::ApplyPendingMaterialActions()
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<Material *> &sel = editor.m_multiSelMaterials;
-
-   if (m_pendingMaterialImport && !m_pendingMaterialImport->empty())
-   {
-      const string file = *m_pendingMaterialImport;
-      m_pendingMaterialImport = nullptr;
-      std::ifstream f(PathFromUTF8(file), std::ios::binary);
-      int version = 0, count = 0;
-      f.read(reinterpret_cast<char *>(&version), sizeof(version));
-      if (!f || version != MATERIAL_VERSION)
-         m_actionStatus = "Materials are not compatible with this version!"s;
-      else
-      {
-         f.read(reinterpret_cast<char *>(&count), sizeof(count));
-         for (int i = 0; i < count && f; i++)
-         {
-            SaveMaterial mat;
-            float elasticity = 0.f, elasticityFalloff = 0.f, friction = 0.f, scatterAngle = 0.f;
-            f.read(reinterpret_cast<char *>(&mat), sizeof(SaveMaterial));
-            f.read(reinterpret_cast<char *>(&elasticity), sizeof(float));
-            f.read(reinterpret_cast<char *>(&elasticityFalloff), sizeof(float));
-            f.read(reinterpret_cast<char *>(&friction), sizeof(float));
-            f.read(reinterpret_cast<char *>(&scatterAngle), sizeof(float));
-            if (!f)
-               break;
-            Material *const pmat = new Material(mat.bIsMetal ? Material::METAL : Material::BASIC, mat.fWrapLighting, mat.fRoughness, dequantizeUnsigned<8>(mat.fGlossyImageLerp),
-               dequantizeUnsigned<8>(mat.fThickness), mat.fEdge, dequantizeUnsigned<7>(mat.bOpacityActive_fEdgeAlpha >> 1), mat.fOpacity, mat.cBase, mat.cGlossy, mat.cClearcoat,
-               !!(mat.bOpacityActive_fEdgeAlpha & 1), elasticity, elasticityFalloff, friction, scatterAngle, 0xFFFFFFFF);
-            pmat->m_name = string_from_utf8_or_cp1252(mat.szName, strnlen(mat.szName, std::size(mat.szName))); // May not be null terminated in a corrupted file
-            table->AddMaterial(pmat);
-            sel.push_back(pmat);
-            editor.m_selection = Selection(pmat);
-            editor.m_outlinerMaterialAnchor = pmat;
-         }
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-         g_settingsService.GetAppSettings().SetRecentDir_MaterialDir(PathToString(PathFromUTF8(file).parent_path()), false);
-      }
-   }
-   if (m_pendingMaterialExport && !m_pendingMaterialExport->empty())
-   {
-      std::filesystem::path file = PathFromUTF8(*m_pendingMaterialExport);
-      if (lowerCase(PathToUTF8(file.extension())) != ".mat"s)
-         file += ".mat";
-      m_pendingMaterialExport = nullptr;
-      std::ofstream f(file, std::ios::binary | std::ios::trunc);
-      if (!f)
-         m_actionStatus = "Failed to export materials"s;
-      else
-      {
-         constexpr int mv = MATERIAL_VERSION;
-         const int count = static_cast<int>(m_pendingMaterialExportSel.size());
-         f.write(reinterpret_cast<const char *>(&mv), sizeof(mv));
-         f.write(reinterpret_cast<const char *>(&count), sizeof(count));
-         for (const Material *const pmat : m_pendingMaterialExportSel)
-         {
-            SaveMaterial mat;
-            mat.cBase = pmat->m_cBase;
-            mat.cGlossy = pmat->m_cGlossy;
-            mat.cClearcoat = pmat->m_cClearcoat;
-            mat.fRoughness = pmat->m_fRoughness;
-            mat.fGlossyImageLerp = quantizeUnsigned<8>(clamp(pmat->m_fGlossyImageLerp, 0.f, 1.f));
-            mat.fThickness = quantizeUnsigned<8>(clamp(pmat->m_fThickness, 0.f, 1.f));
-            mat.fEdge = pmat->m_fEdge;
-            mat.fWrapLighting = pmat->m_fWrapLighting;
-            mat.bIsMetal = pmat->m_type == Material::METAL;
-            mat.fOpacity = pmat->m_fOpacity;
-            mat.bOpacityActive_fEdgeAlpha = pmat->m_bOpacityActive ? 1 : 0;
-            mat.bOpacityActive_fEdgeAlpha |= quantizeUnsigned<7>(clamp(pmat->m_fEdgeAlpha, 0.f, 1.f)) << 1;
-            strncpy_s(mat.szName, std::size(mat.szName), TruncateToUTF8Length(pmat->m_name, std::size(mat.szName) - 1).c_str()); // Do not split a UTF-8 character
-            f.write(reinterpret_cast<const char *>(&mat), sizeof(SaveMaterial));
-            f.write(reinterpret_cast<const char *>(&pmat->m_fElasticity), sizeof(float));
-            f.write(reinterpret_cast<const char *>(&pmat->m_fElasticityFalloff), sizeof(float));
-            f.write(reinterpret_cast<const char *>(&pmat->m_fFriction), sizeof(float));
-            f.write(reinterpret_cast<const char *>(&pmat->m_fScatterAngle), sizeof(float));
-         }
-         m_pendingMaterialExportSel.clear();
-         g_settingsService.GetAppSettings().SetRecentDir_MaterialDir(PathToString(file.parent_path()), false);
-      }
-   }
-}
-
-void PropertiesPanel::MaterialActions(PropertyPane &props)
-{
-   EditorUI &editor = m_editor;
-   PinTable *const table = editor.m_table;
-   vector<Material *> &sel = editor.m_multiSelMaterials;
-
-   if (props.BeginSection("Actions"s))
-   {
-      if (ImGui::Button("Add"))
-      {
-         Material *const pmat = new Material();
-         pmat->SetNewPhysicsDefaults();
-         table->AddMaterial(pmat);
-         sel.clear();
-         sel.push_back(pmat);
-         editor.m_selection = Selection(pmat);
-         editor.m_outlinerMaterialAnchor = pmat;
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty());
-      if (ImGui::Button("Clone"))
-      {
-         vector<Material *> clones;
-         for (const Material *const mat : sel)
-         {
-            Material *const pmat = new Material(mat);
-            table->AddMaterial(pmat);
-            clones.push_back(pmat);
-         }
-         sel = clones;
-         editor.m_selection = Selection(clones.back());
-         editor.m_outlinerMaterialAnchor = clones.back();
-         table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(editor.m_player->m_playfieldWnd == nullptr);
-      if (ImGui::Button("Import"))
-      {
-         m_pendingMaterialImport = std::make_shared<string>();
-         const SDL_DialogFileFilter filters[] = { { "Material Files", "mat" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_MaterialDir())); // SDL expects UTF-8
-         ShowOpenFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-               if (filelist != nullptr && filelist[0] != nullptr)
-                  **res = filelist[0];
-               delete res;
-            },
-            new std::shared_ptr<string>(m_pendingMaterialImport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str(), false);
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty() || editor.m_player->m_playfieldWnd == nullptr);
-      if (ImGui::Button("Export"))
-      {
-         m_pendingMaterialExportSel = sel;
-         m_pendingMaterialExport = std::make_shared<string>();
-         const SDL_DialogFileFilter filters[] = { { "Material Files", "mat" } };
-         const string dir = PathToUTF8(PathFromString(g_settingsService.GetAppSettings().GetRecentDir_MaterialDir())); // SDL expects UTF-8
-         ShowSaveFileDialog(
-            [](void *userdata, const char *const *filelist, int filter)
-            {
-               auto *res = static_cast<std::shared_ptr<string> *>(userdata);
-               if (filelist != nullptr && filelist[0] != nullptr)
-                  **res = filelist[0];
-               delete res;
-            },
-            new std::shared_ptr<string>(m_pendingMaterialExport), //
-            editor.m_player->m_playfieldWnd->GetCore(), filters, 1, dir.empty() ? nullptr : dir.c_str());
-      }
-      ImGui::EndDisabled();
-
-      ImGui::SameLine();
-      ImGui::BeginDisabled(sel.empty());
-      if (ImGui::Button("Delete"))
-      {
-         RequestConfirm("Delete the selected material(s)?"s,
-            [this]()
-            {
-               EditorUI &editor = m_editor;
-               for (Material *const mat : editor.m_multiSelMaterials)
-                  editor.m_table->RemoveMaterial(mat);
-               editor.m_multiSelMaterials.clear();
-               editor.m_outlinerMaterialAnchor = nullptr;
-               editor.m_selection = Selection();
-               editor.m_table->SetNonUndoableDirty(SaveDirtyState::Dirty);
-            });
-      }
-      ImGui::EndDisabled();
-
-      if (!m_actionStatus.empty())
-         ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f), "%s", m_actionStatus.c_str());
       props.EndSection();
    }
 }

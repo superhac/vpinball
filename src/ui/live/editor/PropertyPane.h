@@ -63,7 +63,7 @@ public:
    bool IsMultiEdit() const { return !m_coEdited.empty(); }
    int GetEditCount() const { return static_cast<int>(m_coEdited.size()) + 1; }
 
-   void Header(const string& typeName, const std::function<string()>& getName, const std::function<void(const string&)>& setName);
+   void Header(const string& typeName, const std::function<string()>& getName, const std::function<void(const string&)>& setName, bool nameDisabled = false);
    void EditableHeader(const string& typeName, IEditable* editable);
    void TableHeader(PinTable* table); // The table's own header (the same row as the parts': icon picker, name field, lock toggle)
    // A locked part's pane is disabled by EditableHeader: close that scope after the pane's fields
@@ -96,8 +96,8 @@ public:
    template <class T>
    void InputString(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const char* tooltip = nullptr);
    template <class T>
-   void InputMultilineString(
-      T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, int lines, const char* tooltip = nullptr);
+   void InputMultilineString(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, int lines,
+      const char* tooltip = nullptr, bool fullWidth = false);
    template <class T>
    void InputResURI(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, ResURIKind kind,
       const char* tooltip = nullptr, DisplayFamily displayFamily = DisplayFamily::Any, int semanticType = -1, bool writableOnly = false, int dataFormat = CTLPI_STATE_FORMAT_FLOAT);
@@ -153,7 +153,8 @@ public:
    template <class T>
    void LightmapCombo(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const char* tooltip = nullptr);
    template <class T>
-   void RenderProbeCombo(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const char* tooltip = nullptr);
+   void RenderProbeCombo(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, RenderProbe::ProbeType type,
+      const char* tooltip = nullptr);
    template <class T>
    void CollectionCombo(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const char* tooltip = nullptr);
    template <class T>
@@ -177,7 +178,7 @@ private:
 
    bool IsStartup() const { return m_table->m_liveBaseTable && m_showStartup; }
    template <class T> T* GetStartupObj(T* obj) const;
-   void NameField(const std::function<string()>& getName, const std::function<void(const string&)>& setName);
+   void NameField(const std::function<string()>& getName, const std::function<void(const string&)>& setName, bool nameDisabled = false);
    // The parts' and the table's shared header row: a picker button (icon + chevron, popup listing the
    // parts of `siblingParent` group — nullptr: the root level), a name field filling the remaining
    // width, and a lock toggle; `currentSibling` is the part highlighted in the list (nullptr: none)
@@ -633,12 +634,24 @@ inline void PropertyPane::InputString(T* obj, const string& label, const std::fu
 }
 
 template <class T>
-inline void PropertyPane::InputMultilineString(
-   T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const int lines, const char* tooltip)
+inline void PropertyPane::InputMultilineString(T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter,
+   const int lines, const char* tooltip, const bool fullWidth)
 {
    assert(m_inSection);
    m_modifyFieldId++;
-   PropertyLabel(label, tooltip);
+   if (fullWidth)
+   {
+      // Long free-form text: the label goes on its own line, the input spans the pane's width
+      ImGui::TextUnformatted(label.c_str());
+      if (tooltip != nullptr)
+         ImGui::SetItemTooltip("%s", tooltip);
+      const ImVec2 pos = ImGui::GetCursorScreenPos();
+      const float width = ImGui::GetContentRegionAvail().x - m_syncWidth;
+      ImGui::SetNextItemWidth(width);
+      m_syncPos = ImVec2(pos.x + width, pos.y);
+   }
+   else
+      PropertyLabel(label, tooltip);
    const SyncField<T> sync = BeginSyncField(obj);
    const vector<CoTarget<T>> targets = GetCoTargets(sync, obj);
    ImGui::PushID(label.c_str());
@@ -810,10 +823,10 @@ inline void PropertyPane::LightmapCombo(T* obj, const string& label, const std::
 
 template <class T>
 inline void PropertyPane::RenderProbeCombo(
-   T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const char* tooltip)
+   T* obj, const string& label, const std::function<string(const T*)>& getter, const std::function<void(T*, const string&)>& setter, const RenderProbe::ProbeType type, const char* tooltip)
 {
    std::vector<string> renderprobes;
-   for (const RenderProbe* probe : m_table->m_vrenderprobe)
+   for (const RenderProbe* probe : m_table->GetRenderProbeList(type))
       renderprobes.push_back(probe->GetName());
    std::sort(renderprobes.begin(), renderprobes.end(), StrLessNoCase);
    renderprobes.insert(renderprobes.begin(), ""s);

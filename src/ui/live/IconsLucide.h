@@ -5,8 +5,10 @@
 #define ICON_MAX_LC 0xe79c
 
 #define ICON_LC_ARROW_DOWN "\xee\x81\x82" // U+E042
+#define ICON_LC_ARROW_DOWN_FROM_LINE "\xee\x91\x94" // U+E454
 #define ICON_LC_ARROW_RIGHT "\xee\x81\x89" // U+E049
 #define ICON_LC_ARROW_UP "\xee\x81\x8a" // U+E04A
+#define ICON_LC_ARROW_UP_FROM_LINE "\xee\x91\x9a" // U+E45A
 #define ICON_LC_ATOM "\xee\x8f\x97" // U+E3D7
 #define ICON_LC_BOX "\xee\x81\xa1" // U+E061
 #define ICON_LC_CHEVRON_DOWN "\xee\x81\xad" // U+E06D
@@ -38,6 +40,7 @@
 #define ICON_LC_GLOBE "\xee\x83\xa8" // U+E0E8
 #define ICON_LC_HEART "\xee\x83\xb2" // U+E0F2
 #define ICON_LC_IMAGE "\xee\x83\xb6" // U+E0F6
+#define ICON_LC_IMPORT "\xee\x88\xaf" // U+E22F
 #define ICON_LC_INFO "\xee\x83\xb9" // U+E0F9
 #define ICON_LC_LAYERS "\xee\x94\xa9" // U+E529
 #define ICON_LC_LENS "\xee\x9e\x9c" // U+E79C
@@ -80,11 +83,13 @@
 #define ICON_LC_SLIDERS_HORIZONTAL "\xee\x8a\x9a" // U+E29A
 #define ICON_LC_SQUARE "\xee\x85\xa7" // U+E167
 #define ICON_LC_SQUARE_PEN "\xee\x85\xb2" // U+E172
+#define ICON_LC_SQUARE_TEXT "\xee\x9c\xb6" // U+E736
 #define ICON_LC_STAR "\xee\x85\xb6" // U+E176
 #define ICON_LC_STICKY_NOTE "\xee\x8c\x83" // U+E303
 #define ICON_LC_SUN "\xee\x85\xb8" // U+E178
 #define ICON_LC_TAG "\xee\x85\xbf" // U+E17F
 #define ICON_LC_TIMER "\xee\x87\xa0" // U+E1E0
+#define ICON_LC_TRASH "\xee\x86\x8d" // U+E18D
 #define ICON_LC_TRASH_2 "\xee\x86\x8e" // U+E18E
 #define ICON_LC_TRIANGLE "\xee\x86\x92" // U+E192
 #define ICON_LC_TRIANGLE_ALERT "\xee\x86\x93" // U+E193

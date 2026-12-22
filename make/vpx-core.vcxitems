@@ -1018,6 +1018,7 @@
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/ops/SetOriginOp.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/SpinnerUIPart.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/SurfaceUIPart.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/TableDataActions.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/TextBoxUIPart.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/TimerUIPart.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/ui/live/editor/parts/TriggerUIPart.cpp" />
@@ -1193,6 +1194,7 @@
     <ClCompile Include="$(SolutionDir)/../../src/utils/md2.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/MemoryStatus.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/objloader.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/utils/PackInventory.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/StackTrace.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/TableHash.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/utils/ushock_output.cpp" />
@@ -2063,6 +2065,7 @@
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/ops/SetOriginOp.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/SpinnerUIPart.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/SurfaceUIPart.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/TableDataActions.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/TextBoxUIPart.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/TimerUIPart.h" />
     <ClInclude Include="$(SolutionDir)/../../src/ui/live/editor/parts/TriggerUIPart.h" />
@@ -2243,6 +2246,7 @@
     <ClInclude Include="$(SolutionDir)/../../src/utils/md2.h" />
     <ClInclude Include="$(SolutionDir)/../../src/utils/MemoryStatus.h" />
     <ClInclude Include="$(SolutionDir)/../../src/utils/objloader.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/utils/PackInventory.h" />
     <ClInclude Include="$(SolutionDir)/../../src/utils/StackTrace.h" />
     <ClInclude Include="$(SolutionDir)/../../src/utils/TableHash.h" />
     <ClInclude Include="$(SolutionDir)/../../src/utils/ushock_output.h" />
