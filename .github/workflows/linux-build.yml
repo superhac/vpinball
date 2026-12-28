@@ -46,6 +46,9 @@ jobs:
     name: Build VPinballX_${{ matrix.type }}-linux-${{ matrix.arch }}-${{ matrix.config }}
     runs-on: ${{ matrix.os }}
     needs: [ version ]
+    env:
+      CC: gcc-14
+      CXX: g++-14
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +58,7 @@ jobs:
     steps:
       - run: |
           sudo apt-get update
-          sudo apt install cmake nasm bison zlib1g-dev libdrm-dev libgbm-dev libglu1-mesa-dev libegl-dev libgl1-mesa-dev libwayland-dev libwayland-egl-backend-dev libudev-dev libx11-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libxrandr-dev libasound2-dev libpipewire-0.3-dev libgpiod-dev
+          sudo apt install gcc-14 g++-14 cmake nasm bison zlib1g-dev libdrm-dev libgbm-dev libglu1-mesa-dev libegl-dev libgl1-mesa-dev libwayland-dev libwayland-egl-backend-dev libudev-dev libx11-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libxrandr-dev libasound2-dev libpipewire-0.3-dev libgpiod-dev
       - uses: actions/checkout@v6
       - name: Calculate external cache hash
         run: |
@@ -65,9 +68,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: external
-          key: linux-${{ matrix.arch }}-${{ matrix.config }}-external-${{ env.EXT_HASH }}
+          key: linux-${{ matrix.arch }}-gcc14-${{ matrix.config }}-external-${{ env.EXT_HASH }}
           restore-keys: |
-            linux-${{ matrix.arch }}-${{ matrix.config }}-external-
+            linux-${{ matrix.arch }}-gcc14-${{ matrix.config }}-external-
       - name: Build external cache
         run: |
           BUILD_TYPE=${{ matrix.config }} ./platforms/linux-${{ matrix.arch }}/external.sh
@@ -82,7 +85,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: external
-          key: linux-${{ matrix.arch }}-${{ matrix.config }}-external-${{ env.EXT_HASH }}
+          key: linux-${{ matrix.arch }}-gcc14-${{ matrix.config }}-external-${{ env.EXT_HASH }}
       - name: Set version
         run: |
           perl -i -pe"s/9999/${{ needs.version.outputs.revision }}/g" src/core/git_version.h
