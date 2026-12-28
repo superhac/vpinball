@@ -25,6 +25,7 @@ void GraphicSettingsPage::Open(bool isBackwardAnimation)
    m_pendingMSAASamples = settings.GetPlayer_MSAASamples();
    m_pendingAutoFitMode = settings.GetPlayer_CabinetAutofitMode();
    m_pendingAutoFitPos = settings.GetPlayer_CabinetAutofitPos();
+   m_pendingRenderingMode = settings.GetPlayer_RenderingModeOverride();
 }
 
 void GraphicSettingsPage::Close(bool isBackwardAnimation)
@@ -111,6 +112,29 @@ void GraphicSettingsPage::BuildPage()
                }));
          }
       }
+
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Overrides"s));
+
+      AddItem(std::make_unique<InGameUIItem>( //
+         *Settings::GetPlayer_ShowCabinetOverride_Property(), //
+         [this]() { return m_player->m_renderer->m_showCabinet; }, // Live
+         [](const Settings& settings) { return (int)settings.GetPlayer_ShowCabinetOverride(); }, // Stored
+         [this](int, int v)
+         {
+            m_player->m_renderer->m_showCabinet = v;
+            OnStaticRenderDirty();
+         },
+         [](Settings& settings) { settings.ResetPlayer_ShowCabinetOverride(); }, //
+         [](int v, Settings& settings, bool asTableOverride) { settings.SetPlayer_ShowCabinetOverride(v, asTableOverride); }));
+
+      AddItem(std::make_unique<InGameUIItem>( //
+         Settings::m_propPlayer_RenderingModeOverride, //
+         [this]() { return m_pendingRenderingMode; }, //
+         [this](int, int v)
+         {
+            m_pendingRenderingMode = v;
+            NotifyApplyOnNextStart();
+         }));
    }
 
 
@@ -132,8 +156,12 @@ void GraphicSettingsPage::BuildPage()
       // "Default" first: an unset or unknown GfxBackend resolves to index 0 below (max(0, -1)), so without
       // it the dialog would show the first backend as selected.
       renderers.insert(renderers.begin(), "Default"s);
+      // When running on the default backend, show which one BGFX picked (it cannot be known before BGFX is initialized)
+      vector<string> labels = renderers;
+      if (const string defaultInUse = m_player->m_renderer->m_renderDevice->GetDefaultBackendInUse(); !defaultInUse.empty())
+         labels[0] = "Default (" + defaultInUse + ')';
       AddItem(std::make_unique<InGameUIItem>(
-         VPX::Properties::EnumPropertyDef(""s, ""s, "Graphics Backend"s, ""s, false, 0, 0, renderers),
+         VPX::Properties::EnumPropertyDef(""s, ""s, "Graphics Backend"s, ""s, false, 0, 0, labels),
          [this, renderers]() { return max(0, FindIndexOf(renderers, g_settingsService.GetActiveSettings().GetPlayer_GfxBackend())); }, // Live
          [this, renderers](const Settings& settings) { return max(0, FindIndexOf(renderers, settings.GetPlayer_GfxBackend())); }, // Stored (same)
          [this, renderers](int, int v)
